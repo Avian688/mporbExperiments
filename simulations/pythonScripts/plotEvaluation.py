@@ -109,25 +109,25 @@ GOODPUT_LABEL = 'Goodput (Mbps)'
 JAIN_LABEL = "Jain's Fairness Index"
 R_FAIR_LABEL = r'$1 - R_{\mathrm{fair}}$'
 CURVES = {
-    'A': (('before_release_mbps', 'Affected subflow before release', 'TCP receive rate (Mbps)'),
-          ('after_release_mbps', 'First 5 s after release', 'TCP receive rate (Mbps)'),
-          ('recovery_s', 'Time to sustain 90 Mb/s for 1 s', 'Recovery time (s)')),
-    '1': (('a_mbps', 'Connection A', GOODPUT_LABEL),
-          ('a_rank2_mbps', 'A on the shared link', 'TCP receive rate (Mbps)'),
-          ('mean_second_jain', 'Connection fairness', JAIN_LABEL),
-          ('mean_second_r_fair', 'Connection fairness', R_FAIR_LABEL)),
-    '2': (('a_mbps', 'Connection A (K=1)', GOODPUT_LABEL),
-          ('b_mbps', 'Connection B', GOODPUT_LABEL),
-          ('c_mbps', 'Connection C', GOODPUT_LABEL),
-          ('allocation_jain', 'Fairness relative to feasible allocation', 'Normalized Jain Index')),
-    '3': (('min_max_ratio', '', 'Goodput Ratio'),
-          ('aggregate_mbps', 'Aggregate goodput', GOODPUT_LABEL)),
-    '4': (('min_max_ratio', '', 'Goodput Ratio'),
-          ('mean_second_jain', 'Connection fairness', JAIN_LABEL)),
-    '5': (('mean_second_jain', 'Connection fairness', JAIN_LABEL),
-          ('aggregate_mbps', 'Aggregate goodput', GOODPUT_LABEL)),
-    '6': (('mean_second_jain', 'Fairness with added connections', JAIN_LABEL),
-          ('a_mbps', 'Connection A with added connections', GOODPUT_LABEL)),
+    'A': (('before_release_mbps', 'TCP receive rate (Mbps)'),
+          ('after_release_mbps', 'TCP receive rate (Mbps)'),
+          ('recovery_s', 'Recovery time (s)')),
+    '1': (('a_mbps', GOODPUT_LABEL),
+          ('a_rank2_mbps', 'TCP receive rate (Mbps)'),
+          ('mean_second_jain', JAIN_LABEL),
+          ('mean_second_r_fair', R_FAIR_LABEL)),
+    '2': (('a_mbps', GOODPUT_LABEL),
+          ('b_mbps', GOODPUT_LABEL),
+          ('c_mbps', GOODPUT_LABEL),
+          ('allocation_jain', 'Normalized Jain Index')),
+    '3': (('min_max_ratio', 'Goodput Ratio'),
+          ('aggregate_mbps', GOODPUT_LABEL)),
+    '4': (('min_max_ratio', 'Goodput Ratio'),
+          ('mean_second_jain', JAIN_LABEL)),
+    '5': (('mean_second_jain', JAIN_LABEL),
+          ('aggregate_mbps', GOODPUT_LABEL)),
+    '6': (('mean_second_jain', JAIN_LABEL),
+          ('a_mbps', GOODPUT_LABEL)),
 }
 
 
@@ -136,16 +136,16 @@ def save_pdf(plt, fig, path, *, aggregate=True):
     plt.close(fig)
 
 
-def top_legend(ax, title=''):
+def top_legend(ax):
     handles, labels = ax.get_legend_handles_labels()
     if handles:
         ax.legend([handle.lines[0] if hasattr(handle, 'lines') else handle for handle in handles], labels,
-                  loc='lower center', bbox_to_anchor=(.5, 1.2 if title else 1.02),
+                  loc='lower center', bbox_to_anchor=(.5, 1.02),
                   ncol=min(3, len(handles)), fontsize='small', columnspacing=.8, handletextpad=.4)
 
 
 def sweep_panel(ax, number, panel, groups, values, ideal):
-    metric, title, ylabel = panel
+    metric, ylabel = panel
     for controller, (_, _, name, colour) in PROTOCOLS.items():
         runs = [[row[metric] for row in groups.get((controller, value), ()) if np.isfinite(row[metric])]
                 for value in values]
@@ -170,10 +170,10 @@ def sweep_panel(ax, number, panel, groups, values, ideal):
         ax.set_ylim(0, 1.1)
     elif metric == 'recovery_s':
         ax.set_ylim(bottom=0)
-    ax.set(xlabel=SWEEP_LABELS[number], ylabel=ylabel, title=title, xticks=values)
+    ax.set(xlabel=SWEEP_LABELS[number], ylabel=ylabel, xticks=values)
     ax.grid(alpha=.2)
     if ax.lines:
-        top_legend(ax, title)
+        top_legend(ax)
     else:
         ax.text(.5, .5, 'No runs reached the target', ha='center', transform=ax.transAxes, fontsize='small')
 
@@ -255,17 +255,12 @@ def trace_panel(ax, series, index, number, spec):
         ax.set_ylim(0, 1.1)
     if number == 'A':
         release = spec['release']
-        ax.set_title(f'Background load {spec["background"]:g} Mbps')
         ax.set_xlim(release - 20, min(release + 60, spec['duration']))
         if spec['background']:
             ax.axvline(release, color='0.5', linestyle=':', label='Background removal')
     if number == '6':
         ax.set_xlabel('Time since arrivals (s)')
         ax.axvspan(0, spec['leave'] - spec['join'], color='0.5', alpha=.12)
-        if not index:
-            ax.set_title('Mean incumbent goodput')
-    elif number in ('4', '5') and not index:
-        ax.set_title('Aggregate goodput')
     ax.legend(ncol=3, fontsize='small')
     ax.grid(alpha=.2)
 
