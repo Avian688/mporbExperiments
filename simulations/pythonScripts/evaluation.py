@@ -10,9 +10,16 @@ from experiments import MSS, PROTOCOLS as ORIGINAL_PROTOCOLS, SIM_DIR, general, 
 
 ROOT = SIM_DIR / 'experiments' / 'evaluation'
 NED = SIM_DIR.parent / 'src' / 'evaluation' / 'EvaluationDumbbell.ned'
-PROTOCOLS = {**ORIGINAL_PROTOCOLS,
-             'OLIA': ('MpTcp', 'MpTcpOlia', 'OLIA', '#CC79A7'),
-             'BALIA': ('MpTcp', 'MpTcpBalia', 'BALIA', '#65732D')}
+# Reuse the OrbCC figure palette across the numbered and mechanism plots.
+PROTOCOLS = {
+    'Delta': (*ORIGINAL_PROTOCOLS['Delta'][:2], 'Delta', '#EB0909'),
+    'Omega': (*ORIGINAL_PROTOCOLS['Omega'][:2], 'MPOrb', '#FF9500'),
+    'Alpha': (*ORIGINAL_PROTOCOLS['Alpha'][:2], 'Alpha', '#0C5DA5'),
+    'OrbUncoupled': (*ORIGINAL_PROTOCOLS['OrbUncoupled'][:2], 'OrbCC uncoupled', '#7E2F8E'),
+    'CubicUncoupled': (*ORIGINAL_PROTOCOLS['CubicUncoupled'][:2], 'CUBIC uncoupled', '#0C5DA5'),
+    'OLIA': ('MpTcp', 'MpTcpOlia', 'OLIA', '#00B945'),
+    'BALIA': ('MpTcp', 'MpTcpBalia', 'BALIA', '#EB0909'),
+}
 MAIN = ('Omega', 'OLIA', 'BALIA', 'CubicUncoupled', 'OrbUncoupled')
 MECHANISMS = {'A': ('Delta', 'Omega'), 'B': ('OrbUncoupled', 'Alpha', 'Delta', 'Omega')}
 DURATION = 300

@@ -25,8 +25,9 @@ controller and sweep value, such as
 | 5 | 3, 5, 10, 15, or 20 connections with K=2 and routes redrawn every 15 s | Time-resolved and aggregate connection fairness and goodput |
 | 6 | 1, 2, 4, 6, or 8 connections join the two incumbents at about 100 s and leave at about 200 s | Incumbent goodput and fairness before, during and after the population change |
 
-Each numbered benchmark compares Omega, OLIA, BALIA, uncoupled CUBIC and
-uncoupled OrbCC. It uses one controller throughout each run and the same
+Each numbered benchmark compares MPOrb, OLIA, BALIA, uncoupled CUBIC and
+uncoupled OrbCC. The plots label the `Omega` controller MPOrb. Each benchmark
+uses one controller throughout each run and the same
 `defaultCwnd` scheduler for every controller. K=1 uses a single subflow of
 the selected controller. All trials reuse the same start times, handovers
 and assignments across controllers. The default is five trials per point
