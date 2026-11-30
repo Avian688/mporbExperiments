@@ -108,6 +108,7 @@ def finite_mean(values):
 GOODPUT_LABEL = 'Goodput (Mbps)'
 JAIN_LABEL = "Jain's Fairness Index"
 R_FAIR_LABEL = r'$1 - R_{\mathrm{fair}}$'
+RTT_CURVES = (('min_max_ratio', 'Goodput Ratio'), ('aggregate_mbps', GOODPUT_LABEL))
 CURVES = {
     'A': (('before_release_mbps', 'TCP receive rate (Mbps)'),
           ('after_release_mbps', 'TCP receive rate (Mbps)'),
@@ -120,10 +121,8 @@ CURVES = {
           ('b_mbps', GOODPUT_LABEL),
           ('c_mbps', GOODPUT_LABEL),
           ('allocation_jain', 'Normalized Jain Index')),
-    '3': (('min_max_ratio', 'Goodput Ratio'),
-          ('aggregate_mbps', GOODPUT_LABEL)),
-    '4': (('min_max_ratio', 'Goodput Ratio'),
-          ('mean_second_jain', JAIN_LABEL)),
+    '3': RTT_CURVES,
+    '4': RTT_CURVES,
     '5': (('mean_second_jain', JAIN_LABEL),
           ('aggregate_mbps', GOODPUT_LABEL)),
     '6': (('mean_second_jain', JAIN_LABEL),
