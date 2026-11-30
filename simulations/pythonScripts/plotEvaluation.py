@@ -124,6 +124,7 @@ CURVES = {
     '3': RTT_CURVES,
     '4': RTT_CURVES,
     '5': (('mean_second_jain', JAIN_LABEL),
+          ('mean_second_r_fair', R_FAIR_LABEL),
           ('aggregate_mbps', GOODPUT_LABEL)),
     '6': (('mean_second_jain', JAIN_LABEL),
           ('a_mbps', GOODPUT_LABEL)),
@@ -141,6 +142,12 @@ def top_legend(ax):
         ax.legend([handle.lines[0] if hasattr(handle, 'lines') else handle for handle in handles], labels,
                   loc='lower center', bbox_to_anchor=(.5, 1.02),
                   ncol=min(3, len(handles)), fontsize='small', columnspacing=.8, handletextpad=.4)
+
+
+def focus_fairness_axis(ax):
+    # Include every sample and error bar, with room above 1 for markers.
+    bottom = min(.9, np.floor(ax.dataLim.ymin * 10) / 10)
+    ax.set_ylim(bottom, 1.005)
 
 
 def sweep_panel(ax, number, panel, groups, values, ideal):
@@ -161,10 +168,8 @@ def sweep_panel(ax, number, panel, groups, values, ideal):
     if ideal and metric in ('a_mbps', 'b_mbps', 'c_mbps'):
         index = ('a_mbps', 'b_mbps', 'c_mbps').index(metric)
         ax.plot(values, [ideal[value][index] for value in values], '--', color='0.3', label='Feasible max-min')
-    if number == '1' and metric in ('mean_second_jain', 'mean_second_r_fair'):
-        # Include the lowest trial (the error-bar endpoint) and leave room above 1 for markers.
-        bottom = min(.9, np.floor(ax.dataLim.ymin * 10) / 10)
-        ax.set_ylim(bottom, 1.005)
+    if number in ('1', '5') and metric in ('mean_second_jain', 'mean_second_r_fair'):
+        focus_fairness_axis(ax)
     elif metric in ('min_max_ratio', 'mean_second_jain', 'allocation_jain'):
         ax.set_ylim(0, 1.1)
     elif metric == 'recovery_s':
@@ -250,7 +255,9 @@ def trace_panel(ax, series, index, number, spec):
         _, _, label, colour = PROTOCOLS[controller]
         ax.plot(time, values[index], color=colour, label=label)
     ax.set(xlabel='Time (s)', ylabel=JAIN_LABEL if index else GOODPUT_LABEL)
-    if index:
+    if index and number == '5':
+        focus_fairness_axis(ax)
+    elif index:
         ax.set_ylim(0, 1.1)
     if number == 'A':
         release = spec['release']

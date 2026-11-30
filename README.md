@@ -22,7 +22,7 @@ controller and sweep value, such as
 | 2 | A stays on link 1 and B/C each use K=1–5 links | Per-connection goodput against the feasible max-min shares |
 | 3 | Both A paths have 20 ms RTT and both B paths sweep 20–200 ms | Goodput ratio and aggregate goodput |
 | 4 | All four paths have the same RTT, swept from 20–200 ms | Goodput ratio, aggregate goodput and time-resolved connection fairness |
-| 5 | 3, 5, 10, 15, or 20 connections with K=2 and routes redrawn every 15 s | Time-resolved and aggregate connection fairness and goodput |
+| 5 | 3, 5, 10, 15, or 20 connections with K=2 and routes redrawn every 15 s | Jain fairness and goodput traces and sweeps, plus a 1 − R_fair sweep |
 | 6 | 1, 2, 4, 6, or 8 connections join the two incumbents at about 100 s and leave at about 200 s | Incumbent goodput and fairness before, during and after the population change |
 
 Each numbered benchmark compares MPOrb, OLIA, BALIA, uncoupled CUBIC and
