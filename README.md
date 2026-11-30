@@ -18,7 +18,7 @@ controller and sweep value, such as
 | --- | --- | --- |
 | A | Offer 0, 20, 40, 60, 80, or 95 Mb/s of UDP payload on one of two paths, ending at 60 s | Application goodput trace and subflow recovery summary |
 | B | Reuse experiment 1 with uncoupled OrbCC, Alpha, Delta and Omega | Aggregate goodput versus Jain's index, 1 − R_fair and min/max goodput |
-| 1 | A uses links 1/2, B and C use 2/3, and link 1 sweeps 20–100 Mb/s | Connection goodput, Jain fairness and A's shared-link receive rate |
+| 1 | A uses links 1/2, B and C use 2/3, and link 1 sweeps 20–100 Mb/s | Connection goodput, Jain fairness, 1 − R_fair and A's shared-link receive rate |
 | 2 | A stays on link 1 and B/C each use K=1–5 links | Per-connection goodput against the feasible max-min shares |
 | 3 | Both A paths have 20 ms RTT and both B paths sweep 20–200 ms | Goodput ratio and aggregate goodput |
 | 4 | All four paths have the same RTT, swept from 20–200 ms | Goodput ratio and time-resolved connection fairness |

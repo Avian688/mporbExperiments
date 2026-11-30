@@ -107,13 +107,15 @@ def finite_mean(values):
 
 GOODPUT_LABEL = 'Goodput (Mbps)'
 JAIN_LABEL = "Jain's Fairness Index"
+R_FAIR_LABEL = r'$1 - R_{\mathrm{fair}}$'
 CURVES = {
     'A': (('before_release_mbps', 'Affected subflow before release', 'TCP receive rate (Mbps)'),
           ('after_release_mbps', 'First 5 s after release', 'TCP receive rate (Mbps)'),
           ('recovery_s', 'Time to sustain 90 Mb/s for 1 s', 'Recovery time (s)')),
     '1': (('a_mbps', 'Connection A', GOODPUT_LABEL),
           ('a_rank2_mbps', 'A on the shared link', 'TCP receive rate (Mbps)'),
-          ('mean_second_jain', 'Connection fairness', JAIN_LABEL)),
+          ('mean_second_jain', 'Connection fairness', JAIN_LABEL),
+          ('mean_second_r_fair', 'Connection fairness', R_FAIR_LABEL)),
     '2': (('a_mbps', 'Connection A (K=1)', GOODPUT_LABEL),
           ('b_mbps', 'Connection B', GOODPUT_LABEL),
           ('c_mbps', 'Connection C', GOODPUT_LABEL),
@@ -149,6 +151,8 @@ def sweep_panel(ax, number, panel, groups, values, ideal):
                 for value in values]
         if not any(runs):
             continue
+        if metric == 'mean_second_r_fair':
+            runs = [[1 - score for score in series] for series in runs]
         average = [finite_mean(series) for series in runs]
         spread = [(avg - min(series), max(series) - avg) if series else (0, 0)
                   for avg, series in zip(average, runs)]
@@ -158,7 +162,11 @@ def sweep_panel(ax, number, panel, groups, values, ideal):
     if ideal and metric in ('a_mbps', 'b_mbps', 'c_mbps'):
         index = ('a_mbps', 'b_mbps', 'c_mbps').index(metric)
         ax.plot(values, [ideal[value][index] for value in values], '--', color='0.3', label='Feasible max-min')
-    if metric in ('min_max_ratio', 'mean_second_jain', 'allocation_jain'):
+    if number == '1' and metric in ('mean_second_jain', 'mean_second_r_fair'):
+        # Include the lowest trial (the error-bar endpoint) and leave room above 1 for markers.
+        bottom = min(.9, np.floor(ax.dataLim.ymin * 10) / 10)
+        ax.set_ylim(bottom, 1.005)
+    elif metric in ('min_max_ratio', 'mean_second_jain', 'allocation_jain'):
         ax.set_ylim(0, 1.1)
     elif metric == 'recovery_s':
         ax.set_ylim(bottom=0)
@@ -174,7 +182,7 @@ def sweep_plot(plt, output, number, groups, specs):
     panels = CURVES[number]
     values = sorted({value for _, value in groups})
     ideal = {spec['value']: spec['ideal'] for spec in specs if spec['ideal'] is not None}
-    rows, columns = (2, 2) if number == '2' else (1, len(panels))
+    rows, columns = (2, 2) if len(panels) == 4 else (1, len(panels))
     size = (RTT_SIZE[0] * columns, (RTT_SIZE[1] + 1.25) * rows)
     fig, axes = plt.subplots(rows, columns, figsize=size, layout='constrained', squeeze=False)
     for ax, panel in zip(axes.flat, panels):
@@ -190,7 +198,7 @@ def fairness_goodput_plots(plt, output, groups):
 
     for metric, xlabel, filename in (
             ('mean_second_jain', JAIN_LABEL, 'goodput_jain'),
-            ('mean_second_r_fair', r'$1 - R_{\mathrm{fair}}$', 'goodput_r_fair'),
+            ('mean_second_r_fair', R_FAIR_LABEL, 'goodput_r_fair'),
             ('mean_second_ratio', 'Goodput Ratio', 'goodput_ratio')):
         fig, ax = plt.subplots(figsize=RTT_SIZE)
         for controller, (_, _, name, colour) in PROTOCOLS.items():
