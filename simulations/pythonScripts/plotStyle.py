@@ -54,8 +54,8 @@ def plot_style(aggregate=False, cdf=False):
         yield
 
 
-def save_figure(fig, output, aggregate=False):
+def save_figure(fig, output, aggregate=False, *, formats=('png', 'pdf')):
     output = Path(output)
-    for suffix in ('png', 'pdf'):
+    for suffix in formats:
         fig.savefig(output.with_suffix('.' + suffix), dpi=300 if suffix == 'png' else 1080,
                     bbox_inches='tight' if aggregate else None, pad_inches=.02)

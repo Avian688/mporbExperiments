@@ -16,8 +16,8 @@ controller and sweep value, such as
 
 | Test | Sweep | Main measurements |
 | --- | --- | --- |
-| A | Offer 0, 20, 40, 60, 80, or 95 Mb/s of UDP payload on one of two paths, ending at 60 s | Delta and Omega subflow recovery, first 5 s receive rate, time to sustain 90 Mb/s |
-| B | Reuse experiment 1 with uncoupled OrbCC, Alpha, Delta and Omega | Connection fairness and A's traffic on the shared link |
+| A | Offer 0, 20, 40, 60, 80, or 95 Mb/s of UDP payload on one of two paths, ending at 60 s | Application goodput trace and subflow recovery summary |
+| B | Reuse experiment 1 with uncoupled OrbCC, Alpha, Delta and Omega | Aggregate goodput versus Jain's index, 1 − R_fair and min/max goodput |
 | 1 | A uses links 1/2, B and C use 2/3, and link 1 sweeps 20–100 Mb/s | Connection goodput, Jain fairness and A's shared-link receive rate |
 | 2 | A stays on link 1 and B/C each use K=1–5 links | Per-connection goodput against the feasible max-min shares |
 | 3 | Both A paths have 20 ms RTT and both B paths sweep 20–200 ms | Goodput ratio and aggregate goodput |
@@ -55,8 +55,14 @@ reference rate.
 
 Generated inputs and results are under
 `simulations/experiments/evaluation/experimentX/<duration>s/`; the
-corresponding summary CSVs and PNG/PDF figures are under
-`simulations/plots/evaluation/`.
+corresponding summary CSVs and PDFs are under `simulations/plots/evaluation/`.
+Combined figures also have a standalone PDF for each panel. Experiment B
+uses one point per controller and link-1 capacity, averaging the per-second
+fairness values within each run before averaging across trials. Empty
+seconds are excluded from fairness. R_fair is the population standard
+deviation of the three goodputs divided by their sum and is plotted as
+1 − R_fair. Experiment A's trace uses the whole connection's application
+goodput. Its summary retains the affected subflow's TCP receive rate.
 
 ## Earlier two-path suite
 

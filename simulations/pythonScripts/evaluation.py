@@ -23,9 +23,9 @@ LINK_RATES = (20, 40, 60, 80, 100)
 SWEEPS = {'A': (0, 20, 40, 60, 80, 95), 'B': LINK_RATES, '1': LINK_RATES,
           '2': (1, 2, 3, 4, 5), '3': RTTS, '4': RTTS,
           '5': (3, 5, 10, 15, 20), '6': (1, 2, 4, 6, 8)}
-SWEEP_LABELS = {'A': 'Background UDP payload offered (Mb/s)', '1': 'Link 1 capacity (Mb/s)',
-                '2': 'Subflows per B and C', '3': 'Connection B base RTT (ms)',
-                '4': 'Common base RTT (ms)', '5': 'Competing connections',
+SWEEP_LABELS = {'A': 'Background load (Mbps)', '1': 'Link 1 capacity (Mbps)',
+                '2': 'Subflows per connection (B and C)', '3': 'RTT (ms)',
+                '4': 'RTT (ms)', '5': 'Competing connections',
                 '6': 'Additional connections'}
 ACCESS_MBPS = 10_000
 

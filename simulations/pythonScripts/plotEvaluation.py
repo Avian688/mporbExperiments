@@ -8,13 +8,21 @@ import numpy as np
 
 from evaluation import PROTOCOLS, SWEEP_LABELS
 from experiments import SIM_DIR
-from plotStyle import plot_style, save_figure
+from plotStyle import MARKERS, RTT_SIZE, TRACE_SIZE, plot_style, save_figure
 
 
 def jain(rates):
     squares = np.sum(rates ** 2, axis=-1)
     return np.divide(np.sum(rates, axis=-1) ** 2, rates.shape[-1] * squares,
                      out=np.full(np.shape(squares), np.nan), where=squares > 0)
+
+
+def fairness_terms(rates):
+    maximum = rates.max(axis=1)
+    total = rates.sum(axis=1)
+    ratio = np.divide(rates.min(axis=1), maximum, out=np.full(maximum.shape, np.nan), where=maximum > 0)
+    r_fair = np.divide(rates.std(axis=1), total, out=np.full(total.shape, np.nan), where=total > 0)
+    return ratio, r_fair
 
 
 def integral(start, end, rates, left, right):
@@ -60,12 +68,14 @@ def summarize(spec, trace):
     rates = integral(start, end, apps, left, right)
     seconds = one_second_rates(start, end, apps)[int(np.ceil(left)):int(right)]
     fairness = jain(seconds)
+    ratio, r_fair = fairness_terms(seconds)
     row = dict(experiment=number, controller=spec['controller'], value=spec['value'], trial=spec['trial'],
                aggregate_mbps=float(rates.sum()), a_mbps=float(rates[0]),
                others_mbps=float(np.mean(rates[1:])) if len(rates) > 1 else np.nan,
                b_mbps=float(rates[1]) if len(rates) > 1 else np.nan,
                c_mbps=float(rates[2]) if len(rates) > 2 else np.nan,
                mean_second_jain=finite_mean(fairness), allocation_jain=np.nan,
+               mean_second_ratio=finite_mean(ratio), mean_second_r_fair=finite_mean(r_fair),
                min_max_ratio=float(rates.min() / rates.max()) if rates.max() > 0 else np.nan,
                a_rank1_mbps=np.nan, a_rank2_mbps=np.nan, before_release_mbps=np.nan,
                after_release_mbps=np.nan, recovery_s=np.nan, a_before_join_mbps=np.nan,
@@ -95,119 +105,180 @@ def finite_mean(values):
     return float(mean(valid)) if valid else np.nan
 
 
+GOODPUT_LABEL = 'Goodput (Mbps)'
+JAIN_LABEL = "Jain's Fairness Index"
 CURVES = {
-    'A': (('before_release_mbps', 'Affected subflow before release', 'TCP receive rate (Mb/s)'),
-          ('after_release_mbps', 'First 5 s after release', 'TCP receive rate (Mb/s)'),
+    'A': (('before_release_mbps', 'Affected subflow before release', 'TCP receive rate (Mbps)'),
+          ('after_release_mbps', 'First 5 s after release', 'TCP receive rate (Mbps)'),
           ('recovery_s', 'Time to sustain 90 Mb/s for 1 s', 'Recovery time (s)')),
-    '1': (('a_mbps', 'Connection A', 'Goodput (Mb/s)'),
-          ('a_rank2_mbps', 'A on the shared link', 'TCP receive rate (Mb/s)'),
-          ('mean_second_jain', 'Connection fairness', 'Mean per-second Jain index')),
-    '2': (('a_mbps', 'Connection A (K=1)', 'Goodput (Mb/s)'),
-          ('b_mbps', 'Connection B', 'Goodput (Mb/s)'),
-          ('c_mbps', 'Connection C', 'Goodput (Mb/s)'),
-          ('allocation_jain', 'Fairness relative to feasible allocation', 'Mean normalized Jain index')),
-    '3': (('min_max_ratio', 'Connection goodput ratio', 'Smaller / larger goodput'),
-          ('aggregate_mbps', 'Aggregate goodput', 'Goodput (Mb/s)')),
-    '4': (('min_max_ratio', 'Connection goodput ratio', 'Smaller / larger goodput'),
-          ('mean_second_jain', 'Fine-grained fairness', 'Mean per-second Jain index')),
-    '5': (('mean_second_jain', 'Connection fairness', 'Mean per-second Jain index'),
-          ('aggregate_mbps', 'Aggregate goodput', 'Goodput (Mb/s)')),
-    '6': (('mean_second_jain', 'Fairness with added connections', 'Mean per-second Jain index'),
-          ('a_mbps', 'Connection A with added connections', 'Goodput (Mb/s)')),
+    '1': (('a_mbps', 'Connection A', GOODPUT_LABEL),
+          ('a_rank2_mbps', 'A on the shared link', 'TCP receive rate (Mbps)'),
+          ('mean_second_jain', 'Connection fairness', JAIN_LABEL)),
+    '2': (('a_mbps', 'Connection A (K=1)', GOODPUT_LABEL),
+          ('b_mbps', 'Connection B', GOODPUT_LABEL),
+          ('c_mbps', 'Connection C', GOODPUT_LABEL),
+          ('allocation_jain', 'Fairness relative to feasible allocation', 'Normalized Jain Index')),
+    '3': (('min_max_ratio', '', 'Goodput Ratio'),
+          ('aggregate_mbps', 'Aggregate goodput', GOODPUT_LABEL)),
+    '4': (('min_max_ratio', '', 'Goodput Ratio'),
+          ('mean_second_jain', 'Connection fairness', JAIN_LABEL)),
+    '5': (('mean_second_jain', 'Connection fairness', JAIN_LABEL),
+          ('aggregate_mbps', 'Aggregate goodput', GOODPUT_LABEL)),
+    '6': (('mean_second_jain', 'Fairness with added connections', JAIN_LABEL),
+          ('a_mbps', 'Connection A with added connections', GOODPUT_LABEL)),
 }
 
 
-def sweep_plot(plt, output, number, groups, specs):
-    metrics = CURVES['1' if number == 'B' else number]
-    if number == '2':
-        fig, panels = plt.subplots(2, 2, figsize=(8.2, 6.8), layout='constrained')
-        axes = panels.flat
-    else:
-        fig, axes = plt.subplots(1, len(metrics), figsize=(4.1 * len(metrics), 3.4), layout='constrained')
-    values = sorted({value for _, value in groups})
-    for ax, (metric, title, ylabel) in zip(axes, metrics):
-        for controller, (_, _, name, colour) in PROTOCOLS.items():
-            rates = [(value, [row[metric] for row in groups[controller, value] if np.isfinite(row[metric])])
-                     for value in values]
-            if not any(series for _, series in rates):
-                continue
-            average = [finite_mean(series) for _, series in rates]
-            spread = [(avg - min(series), max(series) - avg) if series else (0, 0)
-                      for avg, (_, series) in zip(average, rates)]
-            ax.errorbar(values, average, yerr=np.maximum(0, np.asarray(spread).T),
-                        color=colour, marker='o', capsize=2, label=name)
-        if metric in ('a_mbps', 'b_mbps', 'c_mbps') and number in ('1', '2', 'B'):
-            ideal = [next(spec['ideal'] for spec in specs if spec['value'] == value) for value in values]
-            index = ('a_mbps', 'b_mbps', 'c_mbps').index(metric)
-            ax.plot(values, [point[index] for point in ideal], '--',
-                    color='0.3', label='Feasible max-min')
-        if metric in ('min_max_ratio', 'mean_second_jain', 'allocation_jain'):
-            ax.set_ylim(0, 1.04)
-        elif metric == 'recovery_s':
-            ax.set_ylim(bottom=0)
-        ax.set(xlabel=SWEEP_LABELS['1' if number == 'B' else number], ylabel=ylabel, title=title, xticks=values)
-        ax.grid(alpha=.2)
-        if ax.lines:
-            ax.legend(loc='best', fontsize='small')
-        else:
-            ax.text(.5, .5, 'No runs reached the target', ha='center', transform=ax.transAxes)
-    save_figure(fig, output / 'summary', aggregate=True)
+def save_pdf(plt, fig, path, *, aggregate=True):
+    save_figure(fig, path, aggregate=aggregate, formats=('pdf',))
     plt.close(fig)
+
+
+def top_legend(ax, title=''):
+    handles, labels = ax.get_legend_handles_labels()
+    if handles:
+        ax.legend([handle.lines[0] if hasattr(handle, 'lines') else handle for handle in handles], labels,
+                  loc='lower center', bbox_to_anchor=(.5, 1.2 if title else 1.02),
+                  ncol=min(3, len(handles)), fontsize='small', columnspacing=.8, handletextpad=.4)
+
+
+def sweep_panel(ax, number, panel, groups, values, ideal):
+    metric, title, ylabel = panel
+    for controller, (_, _, name, colour) in PROTOCOLS.items():
+        runs = [[row[metric] for row in groups.get((controller, value), ()) if np.isfinite(row[metric])]
+                for value in values]
+        if not any(runs):
+            continue
+        average = [finite_mean(series) for series in runs]
+        spread = [(avg - min(series), max(series) - avg) if series else (0, 0)
+                  for avg, series in zip(average, runs)]
+        ax.errorbar(values, average, yerr=np.maximum(0, np.asarray(spread).T), color=colour,
+                    marker=MARKERS.get(controller, 'o'), markersize=3.5, linewidth=.5,
+                    elinewidth=.65, capsize=2, label=name)
+    if ideal and metric in ('a_mbps', 'b_mbps', 'c_mbps'):
+        index = ('a_mbps', 'b_mbps', 'c_mbps').index(metric)
+        ax.plot(values, [ideal[value][index] for value in values], '--', color='0.3', label='Feasible max-min')
+    if metric in ('min_max_ratio', 'mean_second_jain', 'allocation_jain'):
+        ax.set_ylim(0, 1.1)
+    elif metric == 'recovery_s':
+        ax.set_ylim(bottom=0)
+    ax.set(xlabel=SWEEP_LABELS[number], ylabel=ylabel, title=title, xticks=values)
+    ax.grid(alpha=.2)
+    if ax.lines:
+        top_legend(ax, title)
+    else:
+        ax.text(.5, .5, 'No runs reached the target', ha='center', transform=ax.transAxes, fontsize='small')
+
+
+def sweep_plot(plt, output, number, groups, specs):
+    panels = CURVES[number]
+    values = sorted({value for _, value in groups})
+    ideal = {spec['value']: spec['ideal'] for spec in specs if spec['ideal'] is not None}
+    rows, columns = (2, 2) if number == '2' else (1, len(panels))
+    size = (RTT_SIZE[0] * columns, (RTT_SIZE[1] + 1.25) * rows)
+    fig, axes = plt.subplots(rows, columns, figsize=size, layout='constrained', squeeze=False)
+    for ax, panel in zip(axes.flat, panels):
+        sweep_panel(ax, number, panel, groups, values, ideal)
+        single, single_ax = plt.subplots(figsize=RTT_SIZE)
+        sweep_panel(single_ax, number, panel, groups, values, ideal)
+        save_pdf(plt, single, output / f'summary_{panel[0]}')
+    save_pdf(plt, fig, output / 'summary')
+
+
+def fairness_goodput_plots(plt, output, groups):
+    from matplotlib.ticker import MaxNLocator
+
+    for metric, xlabel, filename in (
+            ('mean_second_jain', JAIN_LABEL, 'goodput_jain'),
+            ('mean_second_r_fair', r'$1 - R_{\mathrm{fair}}$', 'goodput_r_fair'),
+            ('mean_second_ratio', 'Goodput Ratio', 'goodput_ratio')):
+        fig, ax = plt.subplots(figsize=RTT_SIZE)
+        for controller, (_, _, name, colour) in PROTOCOLS.items():
+            points = []
+            for (candidate, _), trials in sorted(groups.items()):
+                if candidate != controller:
+                    continue
+                pairs = [(row[metric], row['aggregate_mbps']) for row in trials if np.isfinite(row[metric])]
+                if pairs:
+                    x, y = map(mean, zip(*pairs))
+                    points.append((1 - x if metric == 'mean_second_r_fair' else x, y))
+            if points:
+                x, y = zip(*points)
+                ax.plot(x, y, marker='o', markersize=3.5, linestyle='none', color=colour, label=name)
+        ax.set(xlabel=xlabel, ylabel=GOODPUT_LABEL)
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=5))
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
+        ax.grid(alpha=.2)
+        top_legend(ax)
+        save_pdf(plt, fig, output / filename)
+
+
+def trial_trace(spec, trace):
+    start, end, apps, _ = trace
+    number = spec['experiment']
+    if number == 'A':
+        return end, (apps[:, 0],)
+    seconds = one_second_rates(start, end, apps)
+    time = np.arange(len(seconds)) + .5
+    if number == '6':
+        time -= spec['join']
+        active = (time >= 0) & (time < spec['leave'] - spec['join'])
+        fairness = np.where(active, jain(seconds), jain(seconds[:, :2]))
+        return time, (seconds[:, :2].mean(axis=1), fairness)
+    return time, (seconds.sum(axis=1), jain(seconds))
+
+
+def average_traces(runs):
+    traces = [trial_trace(spec, trace) for spec, trace in runs]
+    grid = traces[0][0]
+    series = []
+    for index in range(len(traces[0][1])):
+        aligned = [np.interp(grid, time, values[index], left=np.nan, right=np.nan) for time, values in traces]
+        series.append([finite_mean(column) for column in np.asarray(aligned).T])
+    return grid, series
+
+
+def trace_panel(ax, series, index, number, spec):
+    for controller, (time, values) in series.items():
+        _, _, label, colour = PROTOCOLS[controller]
+        ax.plot(time, values[index], color=colour, label=label)
+    ax.set(xlabel='Time (s)', ylabel=JAIN_LABEL if index else GOODPUT_LABEL)
+    if index:
+        ax.set_ylim(0, 1.1)
+    if number == 'A':
+        release = spec['release']
+        ax.set_title(f'Background load {spec["background"]:g} Mbps')
+        ax.set_xlim(release - 20, min(release + 60, spec['duration']))
+        if spec['background']:
+            ax.axvline(release, color='0.5', linestyle=':', label='Background removal')
+    if number == '6':
+        ax.set_xlabel('Time since arrivals (s)')
+        ax.axvspan(0, spec['leave'] - spec['join'], color='0.5', alpha=.12)
+        if not index:
+            ax.set_title('Mean incumbent goodput')
+    elif number in ('4', '5') and not index:
+        ax.set_title('Aggregate goodput')
+    ax.legend(ncol=3, fontsize='small')
+    ax.grid(alpha=.2)
 
 
 def trace_plots(plt, output, number, traces):
     if number not in ('A', '4', '5', '6'):
         return
     for value, cases in sorted(traces.items()):
-        fig, axes = plt.subplots(2, 1, figsize=(8, 5.4), sharex=True, layout='constrained')
-        for controller, runs in cases.items():
-            _, _, label, colour = PROTOCOLS[controller]
-            for pos, ax in enumerate(axes):
-                xs, ys = [], []
-                for spec, (start, end, apps, ranks) in runs:
-                    if number == 'A':
-                        x, y = end - spec['release'], ranks[:, pos]
-                    else:
-                        seconds = one_second_rates(start, end, apps)
-                        x = np.arange(len(seconds))
-                        if number == '6':
-                            # Present the newcomers' common start at t=0 across trials.
-                            x = x + .5 - spec['join']
-                            active = (x >= 0) & (x < spec['leave'] - spec['join'])
-                            y = finite_phase_fairness(seconds, active) if pos else seconds[:, :2].mean(axis=1)
-                        else:
-                            y = jain(seconds) if pos else seconds.sum(axis=1)
-                    xs.append(x)
-                    ys.append(y)
-                grid = xs[0]
-                aligned = [np.interp(grid, x, y, left=np.nan, right=np.nan) for x, y in zip(xs, ys)]
-                series = np.array([finite_mean(column) for column in np.asarray(aligned).T])
-                ax.plot(grid, series, color=colour, label=label)
-        upper, lower = axes
-        if number == 'A':
-            upper.set_ylabel('Affected rank (Mb/s)')
-            lower.set_ylabel('Other rank (Mb/s)')
-            lower.set_xlabel('Seconds from background removal')
-            lower.set_xlim(-20, min(60, runs[0][0]['duration'] - runs[0][0]['release']))
-            for ax in axes:
-                ax.axvline(0, color='0.5', linestyle=':')
-        else:
-            upper.set_ylabel('Incumbent goodput (Mb/s)' if number == '6' else 'Aggregate goodput (Mb/s)')
-            lower.set_ylabel('Connection Jain index')
-            lower.set_ylim(0, 1.04)
-            lower.set_xlabel('Seconds from newcomers joining' if number == '6' else 'Simulation time (s)')
-            if number == '6':
-                for ax in axes:
-                    ax.axvspan(0, 100, color='0.5', alpha=.12)
-        upper.legend(ncol=3, fontsize='small')
-        for ax in axes:
-            ax.grid(alpha=.2)
-        save_figure(fig, output / f'trace_{value}', aggregate=True)
-        plt.close(fig)
-
-
-def finite_phase_fairness(seconds, active):
-    return np.where(active, jain(seconds), jain(seconds[:, :2]))
+        spec = next(iter(cases.values()))[0][0]
+        series = {controller: average_traces(runs) for controller, runs in cases.items()}
+        rows = 1 if number == 'A' else 2
+        fig, axes = plt.subplots(rows, 1, figsize=(TRACE_SIZE[0], TRACE_SIZE[1] * rows),
+                                 sharex=True, layout='constrained', squeeze=False)
+        for index, ax in enumerate(axes.flat):
+            trace_panel(ax, series, index, number, spec)
+            if rows > 1:
+                single, single_ax = plt.subplots(figsize=TRACE_SIZE, layout='constrained')
+                trace_panel(single_ax, series, index, number, spec)
+                name = 'jain' if index else 'goodput'
+                save_pdf(plt, single, output / f'trace_{value}_{name}', aggregate=False)
+        save_pdf(plt, fig, output / f'trace_{value}', aggregate=False)
 
 
 def plot(root, specs):
@@ -233,6 +304,9 @@ def plot(root, specs):
         writer.writeheader()
         writer.writerows(rows)
     with plot_style(aggregate=True):
-        sweep_plot(plt, output, number, groups, specs)
+        if number == 'B':
+            fairness_goodput_plots(plt, output, groups)
+        else:
+            sweep_plot(plt, output, number, groups, specs)
         trace_plots(plt, output, number, traces)
     print(f'Plots and summaries: {output}', flush=True)
