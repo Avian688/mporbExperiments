@@ -1,133 +1,388 @@
-"""Connection-level plots and CSV summaries for the MPOrb evaluation."""
+"""Process compact MPOrb counters into comparison figures and analysis tables."""
 
 import csv
 from collections import defaultdict
-from statistics import mean
+from dataclasses import dataclass
 
 import numpy as np
 
-from evaluation import PROTOCOLS, SWEEP_LABELS
+from evaluation import PROTOCOLS, ROOT, SWEEP_LABELS
 from experiments import SIM_DIR
 from plotStyle import MARKERS, RTT_SIZE, TRACE_SIZE, plot_style, save_figure
 
 
-def jain(rates):
-    squares = np.sum(rates ** 2, axis=-1)
-    return np.divide(np.sum(rates, axis=-1) ** 2, rates.shape[-1] * squares,
-                     out=np.full(np.shape(squares), np.nan), where=squares > 0)
+@dataclass
+class Trace:
+    start: np.ndarray
+    end: np.ndarray
+    apps: np.ndarray
+    links: np.ndarray
+    access: np.ndarray
+    ranks: dict
+    counters: dict
 
 
-def fairness_terms(rates):
-    maximum = rates.max(axis=1)
-    total = rates.sum(axis=1)
-    ratio = np.divide(rates.min(axis=1), maximum, out=np.full(maximum.shape, np.nan), where=maximum > 0)
-    r_fair = np.divide(rates.std(axis=1), total, out=np.full(total.shape, np.nan), where=total > 0)
-    return ratio, r_fair
-
-
-def integral(start, end, rates, left, right):
-    width = np.maximum(0, np.minimum(end, right) - np.maximum(start, left))
-    return np.sum(rates * width[:, None], axis=0) / (right - left)
+@dataclass
+class Report:
+    spec: dict
+    trace: Trace | None
+    summary: dict
+    connections: list
+    subflows: list
+    links: list
+    events: list
+    event_subflows: list
+    aligned: dict
 
 
 def read_run(root, spec):
     path = root / 'results' / f'{spec["config"]}.csv'
-    if not path.is_file():
-        raise FileNotFoundError(f'Missing {path}; run that case before plotting')
-    counters = np.loadtxt(path, delimiter=',', skiprows=1, ndmin=2)
-    columns = 2 + spec['foreground'] + (len(spec['paths'][0]) if spec['subflow_metrics'] else 0)
-    if not len(counters) or counters.shape[1] != columns or not np.all(np.isfinite(counters)):
-        raise ValueError(f'Invalid endpoint counter fields in {path}')
-    start, end = counters[:, 0], counters[:, 1]
-    if (start[0] != 0 or not np.isclose(end[-1], spec['duration']) or np.any(end <= start)
-            or not np.allclose(end[:-1], start[1:])):
-        raise ValueError(f'Incomplete or invalid endpoint bins in {path}')
-    rates = counters[:, 2:] * 8e-6 / (end - start)[:, None]
-    apps = rates[:, :spec['foreground']]
-    ranks = rates[:, spec['foreground']:]
-    return start, end, apps, ranks
+    with path.open() as source:
+        header = next(csv.reader(source), [])
+        data = np.loadtxt(source, delimiter=',', ndmin=2)
+    if (header[:2] != ['start_s', 'end_s'] or len(set(header)) != len(header)
+            or not len(data) or data.shape[1] != len(header) or np.isinf(data).any()):
+        raise ValueError(f'Invalid evaluation counter fields in {path}')
+    start, end = data[:, 0], data[:, 1]
+    widths = end - start
+    if (start[0] != 0 or not np.isclose(end[-1], spec['duration']) or np.any(widths <= 0)
+            or not np.isfinite(widths).all() or not np.allclose(end[:-1], start[1:])):
+        raise ValueError(f'Incomplete or invalid evaluation bins in {path}')
+    counters = dict(zip(header[2:], data[:, 2:].T))
+
+    def throughput(field):
+        if field not in counters or not np.isfinite(counters[field]).all() or np.any(counters[field] < 0):
+            raise ValueError(f'Missing or invalid {field} in {path}. Regenerate the redesigned evaluation results.')
+        return counters[field] * 8e-6 / widths
+
+    apps = np.column_stack([throughput(f'connection_{c}_bytes') for c in range(spec['foreground'])])
+    links = np.column_stack([throughput(f'link_{link}_tx_bytes') for link in range(1, len(spec['capacities']) + 1)])
+    access = np.empty((len(start), 0))
+    if spec.get('access_mbps'):
+        access = np.column_stack([throughput(f'access_{c}_tx_bytes') for c in range(len(spec['access_mbps']))])
+    experiment = spec['experiment']
+    required = {'rtt_s'}
+    if experiment == 'A':
+        required.update(('cwnd_bytes', 'u_min', 'omega_ai_bytes', 'omega_boost_updates',
+                         'omega_applied_bytes', 'omega_applied_updates'))
+    if experiment == 'B':
+        required.update(('delta_added_bps', 'delta_removed_bps'))
+    ranks = {}
+    for connection, lanes in enumerate(spec['paths'][:spec['foreground']]):
+        for rank in range(1, len(lanes) + 1):
+            prefix = f'connection_{connection}_rank_{rank}'
+            ranks[connection, rank] = {field[len(prefix) + 1:]: samples for field, samples in counters.items()
+                                       if field.startswith(prefix + '_')}
+            ranks[connection, rank]['rx_mbps'] = throughput(f'{prefix}_rx_bytes')
+            missing = required - ranks[connection, rank].keys()
+            if missing:
+                raise ValueError(f'Missing {prefix} fields {sorted(missing)} in {path}. '
+                                 'Regenerate the redesigned evaluation results.')
+        if experiment == 'B' and f'connection_{connection}_nominal_tx_bps' not in counters:
+            raise ValueError(f'Missing connection_{connection}_nominal_tx_bps in {path}. '
+                             'Regenerate the redesigned evaluation results.')
+    return Trace(start, end, apps, links, access, ranks, counters)
 
 
-def one_second_rates(start, end, apps):
-    # Recorder bins start at 0 and divide a whole second. Keep complete seconds.
-    per_second = np.zeros((int(end[-1]), apps.shape[1]))
-    seconds = np.floor(start).astype(int)
-    valid = seconds < len(per_second)
-    np.add.at(per_second, seconds[valid], apps[valid] * (end[valid] - start[valid])[:, None])
-    return per_second
+def finite_mean(values, axis=0):
+    values = np.asarray(values, dtype=float)
+    valid = np.isfinite(values)
+    count = valid.sum(axis=axis)
+    total = np.where(valid, values, 0).sum(axis=axis)
+    return np.divide(total, count, out=np.full(np.shape(total), np.nan), where=count > 0)
+
+
+def fairness(rates):
+    total = rates.sum(axis=-1)
+    squares = np.square(rates).sum(axis=-1)
+    maximum = rates.max(axis=-1)
+    jain = np.divide(np.square(total), rates.shape[-1] * squares, out=np.full(total.shape, np.nan), where=squares > 0)
+    ratio = np.divide(rates.min(axis=-1), maximum, out=np.full(total.shape, np.nan), where=maximum > 0)
+    r_fair = np.divide(rates.std(axis=-1), total, out=np.full(total.shape, np.nan), where=total > 0)
+    return jain, ratio, r_fair
+
+
+def window(trace, left, right):
+    first = np.searchsorted(trace.end, left, side='right')
+    last = np.searchsorted(trace.start, right)
+    bins = slice(first, last)
+    widths = np.maximum(0, np.minimum(trace.end[bins], right) - np.maximum(trace.start[bins], left))
+    return bins, widths
+
+
+def window_average(trace, values, left, right):
+    bins, weights = window(trace, left, right)
+    values = values[bins]
+    if values.ndim > 1:
+        weights = weights[:, None]
+    valid = np.isfinite(values)
+    total = (np.where(valid, values, 0) * weights).sum(axis=0)
+    observed = (valid * weights).sum(axis=0)
+    return np.divide(total, observed, out=np.full(np.shape(total), np.nan), where=observed > 0)
+
+
+def one_second_rates(trace):
+    last = int(trace.end[-1])
+    seconds = np.arange(last)
+    starts = np.searchsorted(trace.start, seconds)
+    # One-second boundaries line up with the recorder's 100 ms bins.
+    bin_rates = trace.apps[:np.searchsorted(trace.start, last)]
+    integral = bin_rates * (trace.end - trace.start)[:len(bin_rates), None]
+    return np.add.reduceat(integral, starts, axis=0)
+
+
+def settled_windows(spec, left, right):
+    previous = left
+    for event in spec['events']:
+        if previous < min(event['down'], right):
+            yield previous, min(event['down'], right)
+        previous = max(left, event['up'] + 5)
+    if previous < right:
+        yield previous, right
+
+
+def allocation_error(rates, target):
+    return 100 * np.abs(rates - target).sum(axis=-1) / np.sum(target)
+
+
+def correction(trace, connection, direction):
+    samples = [fields[f'delta_{direction}_bps'] for (index, _), fields in trace.ranks.items()
+               if index == connection]
+    return np.sum(samples, axis=0) * 1e-6
 
 
 def summarize(spec, trace):
-    start, end, apps, ranks = trace
-    number = spec['experiment']
     left, right = 10, spec['duration'] - 1
-    if number == '6':
-        left, right = spec['join'] + 10, spec['leave']
     if right <= left:
         raise ValueError('Plotting requires a measurement interval after the warm-up')
-    rates = integral(start, end, apps, left, right)
-    seconds = one_second_rates(start, end, apps)[int(np.ceil(left)):int(right)]
-    fairness = jain(seconds)
-    ratio, r_fair = fairness_terms(seconds)
-    row = dict(experiment=number, controller=spec['controller'], value=spec['value'], trial=spec['trial'],
-               aggregate_mbps=float(rates.sum()), a_mbps=float(rates[0]),
-               others_mbps=float(np.mean(rates[1:])) if len(rates) > 1 else np.nan,
-               b_mbps=float(rates[1]) if len(rates) > 1 else np.nan,
-               c_mbps=float(rates[2]) if len(rates) > 2 else np.nan,
-               mean_second_jain=finite_mean(fairness), allocation_jain=np.nan,
+    steady = list(settled_windows(spec, left, right))
+    periods = [end - start for start, end in steady]
+    steady_rates = (np.average([window_average(trace, trace.apps, start, end) for start, end in steady],
+                              weights=periods, axis=0) if periods else np.full(spec['foreground'], np.nan))
+    rates = window_average(trace, trace.apps, left, right)
+    startup = max(spec['starts'])
+    early = window_average(trace, trace.apps, startup, min(startup + 10, right))
+    second_rates = one_second_rates(trace)[left:int(right)]
+    jain, ratio, r_fair = fairness(second_rates)
+    target = np.asarray(spec['ideal']) if spec['ideal'] is not None else None
+    row = dict(experiment=spec['experiment'], variant=spec.get('variant') or '', handover=spec['handover'],
+               config=spec['config'], controller=spec['controller'], value=spec['value'], trial=spec['trial'],
+               aggregate_mbps=rates.sum(), core_util_pct=100 * window_average(trace, trace.links, left, right).sum()
+               / sum(spec['capacities']), mean_second_jain=finite_mean(jain),
                mean_second_ratio=finite_mean(ratio), mean_second_r_fair=finite_mean(r_fair),
-               min_max_ratio=float(rates.min() / rates.max()) if rates.max() > 0 else np.nan,
-               a_rank1_mbps=np.nan, a_rank2_mbps=np.nan, before_release_mbps=np.nan,
-               after_release_mbps=np.nan, recovery_s=np.nan, a_before_join_mbps=np.nan,
-               a_after_leave_mbps=np.nan)
-    if spec['ideal']:
-        normalized = seconds / np.asarray(spec['ideal'])
-        row['allocation_jain'] = finite_mean(jain(normalized))
-    if ranks.shape[1] >= 2:
-        row['a_rank1_mbps'], row['a_rank2_mbps'] = integral(start, end, ranks, left, right)[:2]
-    if number == '6':
-        row['a_before_join_mbps'] = integral(start, end, apps, 10, spec['join'])[0]
-        row['a_after_leave_mbps'] = integral(start, end, apps, spec['leave'] + 10, spec['duration'])[0]
-    if number == 'A':
-        release = spec['release']
-        if release + 5 <= spec['duration']:
-            row['before_release_mbps'] = integral(start, end, ranks, release - 10, release)[0]
-            row['after_release_mbps'] = integral(start, end, ranks, release, release + 5)[0]
-            recovered = np.convolve(ranks[:, 0], np.ones(10) / 10, mode='valid')
-            hits = np.flatnonzero((start[:len(recovered)] >= release) & (recovered >= 90))
-            if len(hits):
-                row['recovery_s'] = end[hits[0] + 9] - release
+               min_max_ratio=rates.min() / rates.max() if rates.max() > 0 else np.nan)
+    if target is not None:
+        normalised_jain, _, normalised_r_fair = fairness(second_rates / target)
+        row['allocation_jain'] = finite_mean(normalised_jain)
+        row['allocation_r_fair'] = finite_mean(normalised_r_fair)
+        row['allocation_error_pct'] = allocation_error(rates, target)
+        row['settled_allocation_error_pct'] = allocation_error(steady_rates, target)
+
+    connections = []
+    for c, rate in enumerate(rates):
+        connection = dict(connection=c, goodput_mbps=rate, early_goodput_mbps=early[c],
+                          settled_goodput_mbps=steady_rates[c], reference_mbps=target[c] if target is not None else np.nan)
+        if spec['experiment'] == 'B':
+            added = window_average(trace, correction(trace, c, 'added'), left, right)
+            removed = window_average(trace, correction(trace, c, 'removed'), left, right)
+            nominal = trace.counters[f'connection_{c}_nominal_tx_bps']
+            connection.update(delta_added_mbps=added, delta_removed_mbps=removed, delta_net_mbps=added - removed,
+                              nominal_tx_mbps=window_average(trace, nominal, left, right) * 1e-6)
+            row[f'connection_{c}_delta_net_mbps'] = added - removed
+        connections.append(connection)
+        if c < 3:
+            row[f'{"abc"[c]}_mbps'] = rate
+
+    subflows = []
+    for (c, rank), fields in trace.ranks.items():
+        payload_mbps = window_average(trace, fields['rx_mbps'], left, right)
+        rtt_ms = 1000 * window_average(trace, fields['rtt_s'], left, right)
+        subflows.append(dict(connection=c, rank=rank, initial_link=spec['paths'][c][rank - 1] + 1,
+                             tcp_payload_rx_mbps=payload_mbps, sender_rtt_ms=rtt_ms))
+        if c == 0 and rank == 2:
+            row['a_rank2_mbps'] = payload_mbps
+        if spec['experiment'] == '3':
+            row[f'connection_{c}_rank_{rank}_mbps'] = payload_mbps
+            row[f'connection_{c}_rank_{rank}_rtt_ms'] = rtt_ms
+
+    link_rows = []
+    for kind, capacities, transmitted in (('core', spec['capacities'], trace.links),
+                                           ('access', spec.get('access_mbps', ()), trace.access)):
+        for link, capacity in enumerate(capacities):
+            wire_mbps = window_average(trace, transmitted[:, link], left, right)
+            link_rows.append(dict(kind=kind, link=link + 1, capacity_mbps=capacity,
+                                  wire_mbps=wire_mbps, utilization_pct=100 * wire_mbps / capacity))
+            if kind == 'access' and link == 0:
+                row['a_access_util_pct'] = 100 * wire_mbps / capacity
+    return row, connections, subflows, link_rows
+
+
+def mechanism_a(spec, trace):
+    release = spec['release']
+    recovery_right = min(release + 5, trace.end[-1])
+    rank = trace.ranks[0, 1]
+    rate = rank['rx_mbps']
+    lane = spec['paths'][0][0]
+    capacity = spec['capacities'][lane]
+    # Credit recovery only after a full second of affected subflow traffic.
+    samples = round(1 / trace.end[0])
+    recovered_at = np.nan
+    if len(rate) >= samples:
+        signed = rate * (trace.end - trace.start)
+        rolling = np.convolve(signed, np.ones(samples), 'valid')
+        starts = trace.start[:len(rolling)]
+        ends = trace.end[samples - 1:]
+        hits = np.flatnonzero((starts >= release) & np.isclose(ends - starts, 1) & (rolling >= .9 * capacity))
+        if len(hits):
+            recovered_at = ends[hits[0]]
+    def unused_capacity(until):
+        wire_mbps = window_average(trace, trace.links[:, lane], release, until)
+        return max(0.0, capacity - wire_mbps) * (until - release)
+
+    bins, _ = window(trace, release, recovery_right)
+    before_bins, _ = window(trace, release - 10, release)
+    reported_u = rank['u_min']
+    before_u = reported_u[before_bins]
+    before_u = before_u[np.isfinite(before_u)]
+    after_u = reported_u[bins]
+    after_u = after_u[np.isfinite(after_u)]
+    row = dict(before_release_mbps=window_average(trace, rate, release - 10, release),
+               after_release_mbps=window_average(trace, rate, release, recovery_right),
+               recovery_s=recovered_at - release, recovered=int(np.isfinite(recovered_at)),
+               unused_mbit_first5=unused_capacity(recovery_right),
+               unused_mbit_to_recovery=unused_capacity(recovered_at) if np.isfinite(recovered_at) else np.nan,
+               min_reported_u_before=before_u.min() if before_u.size else np.nan,
+               min_reported_u_first5=after_u.min() if after_u.size else np.nan,
+               bins_u_below_gate_first5=np.count_nonzero(after_u < .75))
+    for name in ('omega_boost_updates', 'omega_ai_bytes', 'omega_applied_updates', 'omega_applied_bytes'):
+        row[f'{name}_first5'] = rank[name][bins].sum()
     return row
 
 
-def finite_mean(values):
-    valid = [value for value in values if np.isfinite(value)]
-    return float(mean(valid)) if valid else np.nan
+def max_min_allocation(paths, capacities):
+    """Progressive filling for connections that may split across their allowed links."""
+    route_sets = [sum(1 << link for link in ranked_links) for ranked_links in paths]
+    constraints = []
+    for subset in range(1, 1 << len(capacities)):
+        members = np.array([route & subset == route for route in route_sets])
+        capacity = sum(rate for link, rate in enumerate(capacities) if subset & (1 << link))
+        if members.any():
+            constraints.append((members, capacity))
+    rates = np.zeros(len(paths))
+    active = np.ones(len(paths), dtype=bool)
+    while active.any():
+        level, index = min(((cap - rates[members & ~active].sum()) / np.count_nonzero(members & active), i)
+                           for i, (members, cap) in enumerate(constraints) if (members & active).any())
+        bottleneck = constraints[index][0] & active
+        rates[bottleneck] = level
+        active[bottleneck] = False
+    return rates
+
+
+def route_events(spec, trace):
+    events, paths_out, aligned = [], [], []
+    previous = spec['paths']
+    capacity = sum(spec['capacities'])
+    times = np.arange(-5, 10)
+    metrics = ('goodput', 'jain', 'allocation_error', 'core_util')
+    deterministic = spec['variant'] == 'deterministic'
+    if deterministic:
+        metrics += ('gains_link1', 'loses_link1')
+    for i, event in enumerate(spec['events']):
+        down, up = event['down'], event['up']
+        next_change = spec['events'][i + 1]['down'] if i + 1 < len(spec['events']) else trace.end[-1]
+        if up > next_change:
+            break
+        target = max_min_allocation(event['paths'], spec['capacities'])
+        previous_target = max_min_allocation(previous, spec['capacities'])
+        role_rates = []
+        if deterministic:
+            # Follow the same rank in each role across the switch from or to Link 1.
+            for routes in (event['paths'], previous):
+                connection, lanes = next((c, lanes) for c, lanes in enumerate(routes) if 0 in lanes)
+                role_rates.append(trace.ranks[connection, lanes.index(0) + 1]['rx_mbps'])
+        windows = ((down - 5, down), (up, min(next_change, up + 3)),
+                   (up + 5, min(next_change, up + 10)))
+        labels = ('before', 'early', 'settled')
+        row = dict(event=i + 1, change_s=down, forward_s=up, outage_s=up - down,
+                   rtt_ms=spec['rtts'][0][0], convergence_s=np.nan)
+        for label, (start, end) in zip(labels, windows):
+            rates = window_average(trace, trace.apps, start, end)
+            ideal = previous_target if label == 'before' else target
+            second_fairness = [fairness(window_average(trace, trace.apps, start + k, start + k + 1))[0]
+                               for k in range(int(np.floor(end - start + 1e-9)))]
+            row.update({f'{label}_goodput_mbps': rates.sum(), f'{label}_jain': finite_mean(second_fairness),
+                        f'{label}_allocation_error_pct': allocation_error(rates, ideal),
+                        f'{label}_core_util_pct': 100 * window_average(trace, trace.links, start, end).sum() / capacity})
+        full_seconds = [window_average(trace, trace.apps, up + k, up + k + 1)
+                        for k in range(int(np.floor(next_change - up + 1e-9)))]
+        row['convergence_observable'] = len(full_seconds) >= 3
+        if row['convergence_observable']:
+            close = np.all(np.abs(np.asarray(full_seconds) - target) <= .1 * target, axis=1)
+            sustained = np.flatnonzero(np.convolve(close, np.ones(3), 'valid') == 3)
+            if len(sustained):
+                row['convergence_s'] = sustained[0] + 3
+        events.append(row)
+        for (c, rank), fields in trace.ranks.items():
+            raw = dict(event=i + 1, connection=c, rank=rank, previous_link=previous[c][rank - 1] + 1,
+                       link=event['paths'][c][rank - 1] + 1, previous_fair_mbps=previous_target[c], fair_mbps=target[c])
+            for label, (start, end) in zip(labels, windows):
+                raw[f'{label}_subflow_mbps'] = window_average(trace, fields['rx_mbps'], start, end)
+                raw[f'{label}_connection_mbps'] = window_average(trace, trace.apps[:, c], start, end)
+                raw[f'{label}_link_mbps'] = window_average(trace, trace.links[:, raw['previous_link' if label == 'before' else 'link'] - 1], start, end)
+            paths_out.append(raw)
+        # Relative zero is forwarding resumption. Pre-event bins end before the outage.
+        bins = []
+        for k in times:
+            start = (down if k < 0 else up) + k
+            if (k >= 0 and start + 1 > next_change + 1e-9):
+                bins.append((np.nan,) * len(metrics))
+                continue
+            rates = window_average(trace, trace.apps, start, start + 1)
+            ideal = previous_target if k < 0 else target
+            bins.append((rates.sum(), fairness(rates)[0], allocation_error(rates, ideal),
+                         100 * window_average(trace, trace.links, start, start + 1).sum() / capacity,
+                         *(window_average(trace, rank, start, start + 1) for rank in role_rates)))
+        aligned.append(bins)
+        previous = event['paths']
+    if not aligned:
+        return events, paths_out, {}
+    series = finite_mean(aligned, axis=0)
+    return events, paths_out, dict(zip(metrics, series.T))
 
 
 GOODPUT_LABEL = 'Goodput (Mbps)'
 JAIN_LABEL = "Jain's Fairness Index"
 R_FAIR_LABEL = r'$1 - R_{\mathrm{fair}}$'
-RTT_CURVES = (('min_max_ratio', 'Goodput Ratio'), ('aggregate_mbps', GOODPUT_LABEL))
+CORE_UTIL_LABEL = r'Core utilisation ($\%$)'
+ALLOCATION_ERROR_LABEL = r'Allocation deviation ($\%$)'
+CONNECTION_CURVES = (('a_mbps', 'A goodput (Mbps)'), ('b_mbps', 'B goodput (Mbps)'),
+                     ('c_mbps', 'C goodput (Mbps)'))
+FAIRNESS_CURVES = (('mean_second_jain', JAIN_LABEL), ('mean_second_r_fair', R_FAIR_LABEL))
+ALLOCATION_FAIRNESS_CURVES = (('allocation_jain', 'Normalised Jain Index'),
+                             ('allocation_r_fair', f'Normalised {R_FAIR_LABEL}'))
+RTT_CURVES = (('mean_second_ratio', 'Goodput Ratio'), ('aggregate_mbps', GOODPUT_LABEL),
+              ('core_util_pct', CORE_UTIL_LABEL), *FAIRNESS_CURVES)
+SHUFFLE_CURVES = tuple((f'connection_{c}_delta_net_mbps', f'{name} net correction (Mbps)')
+                       for c, name in enumerate('ABC'))
 CURVES = {
     'A': (('before_release_mbps', 'TCP receive rate (Mbps)'),
           ('after_release_mbps', 'TCP receive rate (Mbps)'),
-          ('recovery_s', 'Recovery time (s)')),
-    '1': (('a_mbps', GOODPUT_LABEL),
-          ('a_rank2_mbps', 'TCP receive rate (Mbps)'),
-          ('mean_second_jain', JAIN_LABEL),
-          ('mean_second_r_fair', R_FAIR_LABEL)),
-    '2': (('a_mbps', GOODPUT_LABEL),
-          ('b_mbps', GOODPUT_LABEL),
-          ('c_mbps', GOODPUT_LABEL),
-          ('allocation_jain', 'Normalized Jain Index')),
+          ('recovery_s', 'Recovery time (s)'),
+          ('unused_mbit_first5', 'Unused capacity (Mbit)')),
+    'B': (*CONNECTION_CURVES, ('core_util_pct', CORE_UTIL_LABEL),
+          ('allocation_error_pct', ALLOCATION_ERROR_LABEL), *SHUFFLE_CURVES),
+    '1': (*CONNECTION_CURVES, ('a_rank2_mbps', 'A shared-path receive rate (Mbps)'),
+          ('core_util_pct', CORE_UTIL_LABEL), *FAIRNESS_CURVES),
+    '2': (*CONNECTION_CURVES, *ALLOCATION_FAIRNESS_CURVES,
+          ('allocation_error_pct', ALLOCATION_ERROR_LABEL)),
     '3': RTT_CURVES,
-    '4': RTT_CURVES,
-    '5': (('mean_second_jain', JAIN_LABEL),
-          ('mean_second_r_fair', R_FAIR_LABEL),
-          ('aggregate_mbps', GOODPUT_LABEL)),
-    '6': (('mean_second_jain', JAIN_LABEL),
-          ('a_mbps', GOODPUT_LABEL)),
+    '4': (('aggregate_mbps', GOODPUT_LABEL), ('core_util_pct', CORE_UTIL_LABEL),
+          ('allocation_error_pct', ALLOCATION_ERROR_LABEL), *FAIRNESS_CURVES,
+          ('convergence_s', 'Reconvergence time (s)'), ('convergence_pct', r'Events reconverged ($\%$)')),
+    '5': (*CONNECTION_CURVES[:2], ('allocation_error_pct', ALLOCATION_ERROR_LABEL),
+          ('a_access_util_pct', r'A access utilisation ($\%$)'), ('core_util_pct', CORE_UTIL_LABEL),
+          *ALLOCATION_FAIRNESS_CURVES),
 }
 
 
@@ -140,8 +395,8 @@ def top_legend(ax):
     handles, labels = ax.get_legend_handles_labels()
     if handles:
         ax.legend([handle.lines[0] if hasattr(handle, 'lines') else handle for handle in handles], labels,
-                  loc='lower center', bbox_to_anchor=(.5, 1.02),
-                  ncol=min(3, len(handles)), fontsize='small', columnspacing=.8, handletextpad=.4)
+                  loc='lower center', bbox_to_anchor=(.5, 1.02), ncol=min(3, len(handles)),
+                  fontsize='small', columnspacing=.8, handletextpad=.4)
 
 
 def focus_fairness_axis(ax):
@@ -150,51 +405,70 @@ def focus_fairness_axis(ax):
     ax.set_ylim(bottom, 1.005)
 
 
-def sweep_panel(ax, number, panel, groups, values, ideal):
+def cases_for(groups, controller, value, metric):
+    values = np.asarray([row[metric] for row in groups.get((controller, value), ())])
+    values = values[np.isfinite(values)]
+    return 1 - values if metric in ('mean_second_r_fair', 'allocation_r_fair') else values
+
+
+def reference_line(ax, values, ideal, metric):
+    if metric in ('a_mbps', 'b_mbps', 'c_mbps') and ideal:
+        index = 'abc'.index(metric[0])
+        ax.plot(values, [ideal[value][index] for value in values], '--', color='0.3', label='Feasible max-min')
+    if metric == 'a_rank2_mbps' and ideal:
+        reference = [(200 - 2 * value) / 3 for value in values]
+        ax.plot(values, reference, '--', color='0.3', label='Full-use max-min')
+    if metric == 'core_util_pct' or metric == 'a_access_util_pct':
+        ax.axhline(100, color='0.3', linestyle='--', label='Nominal capacity')
+    if metric.endswith('_delta_net_mbps'):
+        ax.axhline(0, color='0.7', linewidth=.5)
+
+
+def sweep_panel(ax, xlabel, panel, groups, values, ideal):
     metric, ylabel = panel
     for controller, (_, _, name, colour) in PROTOCOLS.items():
-        runs = [[row[metric] for row in groups.get((controller, value), ()) if np.isfinite(row[metric])]
-                for value in values]
-        if not any(runs):
+        runs = [cases_for(groups, controller, value, metric) for value in values]
+        if not any(len(series) for series in runs):
             continue
-        if metric == 'mean_second_r_fair':
-            runs = [[1 - score for score in series] for series in runs]
-        average = [finite_mean(series) for series in runs]
-        spread = [(avg - min(series), max(series) - avg) if series else (0, 0)
-                  for avg, series in zip(average, runs)]
-        ax.errorbar(values, average, yerr=np.maximum(0, np.asarray(spread).T), color=colour,
+        averages = [finite_mean(series) for series in runs]
+        spread = [(avg - series.min(), series.max() - avg) if len(series) else (0, 0)
+                  for avg, series in zip(averages, runs)]
+        ax.errorbar(values, averages, yerr=np.maximum(0, np.asarray(spread).T), color=colour,
                     marker=MARKERS.get(controller, 'o'), markersize=3.5, linewidth=.5,
                     elinewidth=.65, capsize=2, label=name)
-    if ideal and metric in ('a_mbps', 'b_mbps', 'c_mbps'):
-        index = ('a_mbps', 'b_mbps', 'c_mbps').index(metric)
-        ax.plot(values, [ideal[value][index] for value in values], '--', color='0.3', label='Feasible max-min')
-    if number in ('1', '5') and metric in ('mean_second_jain', 'mean_second_r_fair'):
+    if ax.containers:
+        reference_line(ax, values, ideal, metric)
+    if metric in ('mean_second_jain', 'mean_second_r_fair', 'allocation_jain', 'allocation_r_fair'):
         focus_fairness_axis(ax)
-    elif metric in ('min_max_ratio', 'mean_second_jain', 'allocation_jain'):
+    elif metric == 'mean_second_ratio':
         ax.set_ylim(0, 1.1)
-    elif metric == 'recovery_s':
+    elif metric in ('recovery_s', 'convergence_s', 'unused_mbit_first5', 'before_release_mbps', 'after_release_mbps'):
         ax.set_ylim(bottom=0)
-    ax.set(xlabel=SWEEP_LABELS[number], ylabel=ylabel, xticks=values)
+    ax.set(xlabel=xlabel, ylabel=ylabel, xticks=values)
     ax.grid(alpha=.2)
-    if ax.lines:
+    if ax.containers:
         top_legend(ax)
     else:
-        ax.text(.5, .5, 'No runs reached the target', ha='center', transform=ax.transAxes, fontsize='small')
+        ax.text(.5, .5, 'No observed values', ha='center', transform=ax.transAxes, fontsize='small')
 
 
-def sweep_plot(plt, output, number, groups, specs):
-    panels = CURVES[number]
+def sweep_plot(plt, output, number, groups, specs, *, panels=None, filename='summary'):
+    panels = CURVES[number] if panels is None else panels
     values = sorted({value for _, value in groups})
     ideal = {spec['value']: spec['ideal'] for spec in specs if spec['ideal'] is not None}
-    rows, columns = (2, 2) if len(panels) == 4 else (1, len(panels))
+    xlabel = SWEEP_LABELS[number]
+    columns = min(2, len(panels))
+    rows = (len(panels) + columns - 1) // columns
     size = (RTT_SIZE[0] * columns, (RTT_SIZE[1] + 1.25) * rows)
     fig, axes = plt.subplots(rows, columns, figsize=size, layout='constrained', squeeze=False)
     for ax, panel in zip(axes.flat, panels):
-        sweep_panel(ax, number, panel, groups, values, ideal)
+        sweep_panel(ax, xlabel, panel, groups, values, ideal)
         single, single_ax = plt.subplots(figsize=RTT_SIZE)
-        sweep_panel(single_ax, number, panel, groups, values, ideal)
-        save_pdf(plt, single, output / f'summary_{panel[0]}')
-    save_pdf(plt, fig, output / 'summary')
+        sweep_panel(single_ax, xlabel, panel, groups, values, ideal)
+        save_pdf(plt, single, output / f'{filename}_{panel[0]}')
+    for ax in list(axes.flat)[len(panels):]:
+        ax.remove()
+    save_pdf(plt, fig, output / filename)
 
 
 def fairness_goodput_plots(plt, output, groups):
@@ -212,7 +486,7 @@ def fairness_goodput_plots(plt, output, groups):
                     continue
                 pairs = [(row[metric], row['aggregate_mbps']) for row in trials if np.isfinite(row[metric])]
                 if pairs:
-                    x, y = map(mean, zip(*pairs))
+                    x, y = np.mean(pairs, axis=0)
                     points.append((1 - x if metric == 'mean_second_r_fair' else x, y))
             if points:
                 x, y = zip(*points)
@@ -225,69 +499,127 @@ def fairness_goodput_plots(plt, output, groups):
         save_pdf(plt, fig, output / filename)
 
 
-def trial_trace(spec, trace):
-    start, end, apps, _ = trace
+def trace_panels(plt, output, panels, series, prefix, bounds, xlabel, reference):
+    def draw(ax, metric, ylabel):
+        for controller, (time, fields) in series.items():
+            _, _, label, colour = PROTOCOLS[controller]
+            if metric in fields and np.isfinite(fields[metric]).any():
+                ax.plot(time, fields[metric], color=colour, label=label)
+        for axis, value, label in reference.get(metric, ()):
+            line = ax.axvline if axis == 'x' else ax.axhline
+            line(value, color='0.4', linestyle=':', label=label)
+        ax.set(xlabel=xlabel, ylabel=ylabel, xlim=bounds)
+        ax.grid(alpha=.2)
+        if metric == 'jain':
+            focus_fairness_axis(ax)
+        if ax.get_legend_handles_labels()[0]:
+            ax.legend(ncol=3, fontsize='small')
+
+    rows = len(panels)
+    fig, axes = plt.subplots(rows, 1, figsize=(TRACE_SIZE[0], TRACE_SIZE[1] * rows),
+                             sharex=True, layout='constrained', squeeze=False)
+    for ax, (metric, label) in zip(axes.flat, panels):
+        draw(ax, metric, label)
+        single, single_ax = plt.subplots(figsize=TRACE_SIZE, layout='constrained')
+        draw(single_ax, metric, label)
+        save_pdf(plt, single, output / f'{prefix}_{metric}', aggregate=False)
+    save_pdf(plt, fig, output / prefix, aggregate=False)
+
+
+def mechanism_a_traces(plt, output, value, reports):
+    panels = (('goodput', GOODPUT_LABEL), ('affected_rx', 'Affected subflow receive rate (Mbps)'),
+              ('unused', 'Unused link capacity (Mbps)'), ('u', 'Minimum reported U'),
+              ('boost', 'Committed Omega increase (bytes per bin)'), ('cwnd', 'Congestion window (kB)'))
+    release = reports[0].spec['release']
+    series = {}
+    for controller in dict.fromkeys(report.spec['controller'] for report in reports):
+        samples = defaultdict(list)
+        for report in reports:
+            if report.spec['controller'] != controller:
+                continue
+            trace = report.trace
+            rank = trace.ranks[0, 1]
+            time = .5 * (trace.start + trace.end)
+            lane = report.spec['paths'][0][0]
+            capacity = report.spec['capacities'][lane]
+            samples['goodput'].append(trace.apps[:, 0])
+            samples['affected_rx'].append(rank['rx_mbps'])
+            samples['unused'].append(np.maximum(0, capacity - trace.links[:, lane]))
+            for metric, field in (('u', 'u_min'), ('boost', 'omega_applied_bytes'), ('cwnd', 'cwnd_bytes')):
+                samples[metric].append(rank[field] / 1000 if metric == 'cwnd' else rank[field])
+        series[controller] = time, {metric: finite_mean(data) for metric, data in samples.items()}
+    reference = {metric: [('x', release, 'Background ends')] for metric, _ in panels}
+    reference['u'].append(('y', .75, 'Omega gate'))
+    bounds = release - 10, min(release + 15, reports[0].spec['duration'])
+    trace_panels(plt, output, panels, series, f'trace_{value}', bounds, 'Time (s)', reference)
+
+
+def event_traces(plt, output, value, reports):
+    panels = (('goodput', GOODPUT_LABEL), ('jain', JAIN_LABEL), ('core_util', CORE_UTIL_LABEL),
+              ('allocation_error', ALLOCATION_ERROR_LABEL))
+    roles = ()
+    if reports[0].spec['variant'] == 'deterministic':
+        roles = (('gains_link1', 'Receive rate, rank moving onto Link 1 (Mbps)'),
+                 ('loses_link1', 'Receive rate, rank moving off Link 1 (Mbps)'))
+    traces = {}
+    for controller in dict.fromkeys(report.spec['controller'] for report in reports):
+        common = [report.aligned for report in reports if report.spec['controller'] == controller and report.aligned]
+        if common:
+            traces[controller] = np.arange(-5, 10) + .5, {
+                metric: finite_mean([series[metric] for series in common]) for metric, _ in panels + roles}
+    if traces:
+        reference = {metric: [('x', 0, 'Forwarding resumes')] for metric, _ in panels + roles}
+        trace_panels(plt, output, panels, traces, f'event_trace_{value}', (-5, 10),
+                     'Time relative to forwarding resumption (s)', reference)
+        if roles:
+            trace_panels(plt, output, roles, traces, f'event_redistribution_{value}', (-5, 10),
+                         'Time relative to forwarding resumption (s)', reference)
+
+
+def rtt_subflow_plots(plt, output, groups, specs):
+    rx = []
+    rtt = []
+    for c, name in enumerate('AB'):
+        for rank in (1, 2):
+            key = f'connection_{c}_rank_{rank}'
+            rx.append((f'{key}_mbps', f'{name} path {rank} receive rate (Mbps)'))
+            rtt.append((f'{key}_rtt_ms', f'{name} path {rank} measured RTT (ms)'))
+    sweep_plot(plt, output, '3', groups, specs, panels=rx, filename='subflow_rates')
+    sweep_plot(plt, output, '3', groups, specs, panels=rtt, filename='subflow_rtt')
+
+
+def tagged_rows(reports, attribute):
+    for report in reports:
+        for row in getattr(report, attribute):
+            yield {**{key: report.summary[key] for key in ('config', 'controller', 'value', 'trial')}, **row}
+
+
+def write_csv(path, rows):
+    rows = list(rows)
+    if not rows:
+        return
+    fields = dict.fromkeys(key for row in rows for key in row)
+    with path.open('w', encoding='utf-8', newline='') as target:
+        writer = csv.DictWriter(target, fieldnames=list(fields))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def load_report(root, spec):
+    trace = read_run(root, spec)
+    summary, connections, subflows, links = summarize(spec, trace)
+    events, event_subflows, aligned = [], [], {}
     number = spec['experiment']
     if number == 'A':
-        return end, (apps[:, 0],)
-    seconds = one_second_rates(start, end, apps)
-    time = np.arange(len(seconds)) + .5
-    if number == '6':
-        time -= spec['join']
-        active = (time >= 0) & (time < spec['leave'] - spec['join'])
-        fairness = np.where(active, jain(seconds), jain(seconds[:, :2]))
-        return time, (seconds[:, :2].mean(axis=1), fairness)
-    return time, (seconds.sum(axis=1), jain(seconds))
-
-
-def average_traces(runs):
-    traces = [trial_trace(spec, trace) for spec, trace in runs]
-    grid = traces[0][0]
-    series = []
-    for index in range(len(traces[0][1])):
-        aligned = [np.interp(grid, time, values[index], left=np.nan, right=np.nan) for time, values in traces]
-        series.append([finite_mean(column) for column in np.asarray(aligned).T])
-    return grid, series
-
-
-def trace_panel(ax, series, index, number, spec):
-    for controller, (time, values) in series.items():
-        _, _, label, colour = PROTOCOLS[controller]
-        ax.plot(time, values[index], color=colour, label=label)
-    ax.set(xlabel='Time (s)', ylabel=JAIN_LABEL if index else GOODPUT_LABEL)
-    if index and number == '5':
-        focus_fairness_axis(ax)
-    elif index:
-        ax.set_ylim(0, 1.1)
-    if number == 'A':
-        release = spec['release']
-        ax.set_xlim(release - 20, min(release + 60, spec['duration']))
-        if spec['background']:
-            ax.axvline(release, color='0.5', linestyle=':', label='Background removal')
-    if number == '6':
-        ax.set_xlabel('Time since arrivals (s)')
-        ax.axvspan(0, spec['leave'] - spec['join'], color='0.5', alpha=.12)
-    ax.legend(ncol=3, fontsize='small')
-    ax.grid(alpha=.2)
-
-
-def trace_plots(plt, output, number, traces):
-    if number not in ('A', '4', '5', '6'):
-        return
-    for value, cases in sorted(traces.items()):
-        spec = next(iter(cases.values()))[0][0]
-        series = {controller: average_traces(runs) for controller, runs in cases.items()}
-        rows = 1 if number == 'A' else 2
-        fig, axes = plt.subplots(rows, 1, figsize=(TRACE_SIZE[0], TRACE_SIZE[1] * rows),
-                                 sharex=True, layout='constrained', squeeze=False)
-        for index, ax in enumerate(axes.flat):
-            trace_panel(ax, series, index, number, spec)
-            if rows > 1:
-                single, single_ax = plt.subplots(figsize=TRACE_SIZE, layout='constrained')
-                trace_panel(single_ax, series, index, number, spec)
-                name = 'jain' if index else 'goodput'
-                save_pdf(plt, single, output / f'trace_{value}_{name}', aggregate=False)
-        save_pdf(plt, fig, output / f'trace_{value}', aggregate=False)
+        summary.update(mechanism_a(spec, trace))
+    if number == '4':
+        events, event_subflows, aligned = route_events(spec, trace)
+        summary.update(convergence_s=finite_mean([row['convergence_s'] for row in events]),
+                       convergence_pct=100 * finite_mean([np.isfinite(row['convergence_s']) for row in events
+                                                         if row['convergence_observable']]),
+                       allocation_error_pct=finite_mean([row['settled_allocation_error_pct'] for row in events]))
+    return Report(spec, trace if number == 'A' else None, summary, connections, subflows, links,
+                  events, event_subflows, aligned)
 
 
 def plot(root, specs):
@@ -295,27 +627,35 @@ def plot(root, specs):
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
 
-    number = specs[0]['experiment']
-    output = SIM_DIR / 'plots' / 'evaluation' / root.parent.name / root.name
+    output = SIM_DIR / 'plots' / 'evaluation' / root.relative_to(ROOT)
     output.mkdir(parents=True, exist_ok=True)
+    reports = [load_report(root, spec) for spec in specs]
+    number = specs[0]['experiment']
     groups = defaultdict(list)
-    traces = defaultdict(lambda: defaultdict(list))
-    rows = []
-    for spec in specs:
-        trace = read_run(root, spec)
-        row = summarize(spec, trace)
-        rows.append(row)
-        groups[spec['controller'], spec['value']].append(row)
-        if number in ('A', '4', '5', '6'):
-            traces[spec['value']][spec['controller']].append((spec, trace))
-    with (output / 'runs.csv').open('w', encoding='utf-8', newline='') as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+    by_value = defaultdict(list)
+    for report in reports:
+        groups[report.spec['controller'], report.spec['value']].append(report.summary)
+        by_value[report.spec['value']].append(report)
+    write_csv(output / 'runs.csv', [report.summary for report in reports])
+    for table in ('connections', 'subflows', 'links', 'events', 'event_subflows'):
+        write_csv(output / f'{table}.csv', tagged_rows(reports, table))
     with plot_style(aggregate=True):
+        sweep_plot(plt, output, number, groups, specs)
         if number == 'B':
             fairness_goodput_plots(plt, output, groups)
-        else:
-            sweep_plot(plt, output, number, groups, specs)
-        trace_plots(plt, output, number, traces)
+        if number == '3':
+            rtt_subflow_plots(plt, output, groups, specs)
+        for value, value_reports in sorted(by_value.items()):
+            if number == 'A':
+                mechanism_a_traces(plt, output, value, value_reports)
+            if number == '4':
+                event_traces(plt, output, value, value_reports)
+    if number == 'A':
+        omega = [report.summary for report in reports if report.spec['controller'] == 'Omega']
+        if omega:
+            below_gate = sum(row['bins_u_below_gate_first5'] > 0 for row in omega)
+            boosted = sum(row['omega_applied_updates_first5'] > 0 for row in omega)
+            print(f'Experiment A: in the first 5 s after background removal, affected subflow U was below '
+                  f'the gate in {below_gate}/{len(omega)} trials and a boost was committed in '
+                  f'{boosted}/{len(omega)} trials.', flush=True)
     print(f'Plots and summaries: {output}', flush=True)

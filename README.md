@@ -1,69 +1,88 @@
 # MpORB multipath experiments
 
-## Numbered MPOrb evaluation
+## MPOrb evaluation
 
 Run from `simulations/pythonScripts` after building the existing transport
 libraries and the release `mporbExperiments` library.
 
 ```sh
-python3 runEvaluation.py --experiments A B 1 2 3 4 5 6 --cores 30
+python3 runEvaluation.py --cores 30
 ```
 
 Use `--step generate` to prepare inputs, `--step plot` to replot completed
 runs, or `--dry-run` to list the matrix. For a small pilot, select a trial,
 controller and sweep value, such as
 `python3 runEvaluation.py --experiments 1 --values 60 --protocols Omega --trials 1 --cores 1`.
+Use `--variants inter`, `intra`, `deterministic` or `random` to select a configuration
+of Experiment 3 or 4. Experiment 4 can also use `--experiment4-handover off`
+for uninterrupted route changes or `--experiment4-handover both` for paired runs.
+
+### Lettered mechanism microbenchmarks
+
+| Test | Mechanism | Setup and measurements |
+| --- | --- | --- |
+| A | Underutilisation-aware additive increase | One K=2 connection. Offer 20, 40, 60, 80 or 95 Mb/s of UDP wire traffic on rank 1, ending at 60 s. Compare Delta and MPOrb on suppressed-rank recovery, unused capacity, reported U and applied boost. |
+| B | Connection-level bandwidth shuffling | Use Experiment 1's topology and capacity sweep. Compare OrbCC uncoupled, Alpha, Delta and MPOrb against the same connection-level max-min target. Record applied Delta correction and the advertised connection-rate estimate for the shuffling variants. |
+
+### Numbered main benchmarks
 
 | Test | Sweep | Main measurements |
 | --- | --- | --- |
-| A | Offer 0, 20, 40, 60, 80, or 95 Mb/s of UDP payload on one of two paths, ending at 60 s | Application goodput trace and subflow recovery summary |
-| B | Reuse experiment 1 with uncoupled OrbCC, Alpha, Delta and Omega | Aggregate goodput versus Jain's index, 1 − R_fair and min/max goodput |
-| 1 | A uses links 1/2, B and C use 2/3, and link 1 sweeps 20–100 Mb/s | Connection goodput, Jain fairness, 1 − R_fair and A's shared-link receive rate |
-| 2 | A stays on link 1 and B/C each use K=1–5 links | Per-connection goodput against the feasible max-min shares |
-| 3 | Both A paths have 20 ms RTT and both B paths sweep 20–200 ms | Goodput ratio and aggregate goodput |
-| 4 | All four paths have the same RTT, swept from 20–200 ms | Goodput ratio, aggregate goodput and time-resolved connection fairness |
-| 5 | 3, 5, 10, 15, or 20 connections with K=2 and routes redrawn every 15 s | Jain fairness and goodput traces and sweeps, plus a 1 − R_fair sweep |
-| 6 | 1, 2, 4, 6, or 8 connections join the two incumbents at about 100 s and leave at about 200 s | Incumbent goodput and fairness before, during and after the population change |
+| 1 | **Asymmetric load balancing.** A uses links 1/2, B and C use 2/3, and link 1 sweeps 20–100 Mb/s. | Connection goodput against max-min, per-rank throughput, fairness and utilisation. |
+| 2 | **Heterogeneous subflow counts.** A stays on link 1 and B/C each use K=1–5 links. | Per-connection goodput against feasible max-min and fairness relative to that allocation. |
+| 3 | **RTT heterogeneity.** Inter-connection uses A=(20,20), B=(R,R). Intra-connection uses A=B=(20,R), with the long ranks on the same link. R sweeps 20–200 ms. | Goodput ratio, aggregate goodput, per-rank throughput and measured RTT, and utilisation. |
+| 4 | **Dynamic bottleneck sharing.** Every 15 s, route changes rotate exclusive use of link 1 among three connections, or redraw routes for 3, 5, 10, 15 or 20 connections. | Traffic redistribution and fairness around each change, including convergence and per-link utilisation. |
+| 5 | **Shared access-link constraints.** A and B use both 100 Mb/s core links. A's two subflows share one 20–100 Mb/s sender access link. B's shared sender access link runs at 10 Gb/s. | A and B goodput against max-min, access and core utilisation, and whether B uses spare core capacity. |
 
 Each numbered benchmark compares MPOrb, OLIA, BALIA, uncoupled CUBIC and
 uncoupled OrbCC. The plots label the `Omega` controller MPOrb. Each benchmark
-uses one controller throughout each run and the same
-`defaultCwnd` scheduler for every controller. K=1 uses a single subflow of
-the selected controller. All trials reuse the same start times, handovers
-and assignments across controllers. The default is five trials per point
-and 300 s per run, for 1,160 cases across the eight tests. The experiment 6
-newcomers share a slightly jittered start time and are cut off together.
+uses one controller throughout each run and the same `defaultCwnd` scheduler
+for every controller. Starts are staggered within 1–2 s and matched across
+controllers along with routes and outages. The default is five trials per
+point and 300 s per run, for 1,175 runs including both routing sequences in
+Experiment 4. The R=20 ms point serves as the equal-RTT control in each RTT
+configuration.
 
-In tests 1–6 both directions of the core links disconnect every 15 s.
-They reconnect after paired 45–120 ms outages based on the OrbCC
-responsiveness experiment. Test 5 remaps both endpoints of each rank
-during that outage and refreshes routing on reconnect. Each connection has
-distinct core links and a common base RTT for its ranks. Access links run
-at 10 Gb/s. Core buffers hold one reference BDP at the link capacity and
-mean base RTT for the run, with a common 1,200-byte MSS. A and B run without
-handovers to isolate their mechanisms.
+In Experiments 1–5, both directions of all core bottlenecks disconnect
+every 15 s for 45–120 ms, using the outage range in OrbCC's responsiveness
+experiment. The outage length is matched across controllers by trial. In
+Experiment 4, routes change once the links return. In the clean version,
+routes change at the start of the corresponding 15 s interval while the
+old paths can still deliver in-flight packets. This controlled model uses
+synchronised core outages and omits independent terminal attachment.
+A and B run with continuous links.
 
-The recorder writes 100 ms endpoint byte bins. It measures application
-goodput for each connection and receiver TCP payload per rank for
-connection A where needed. The latter includes retransmissions, while
-the connection-level goodput counts bytes delivered to the application.
-The sweep plots report the mean and min–max across paired trials. For
-experiment 2 the feasible A, B and C reference in Mb/s is
+Core queues hold one BDP at the link rate and the mean configured base RTT of
+the run, using a common 1,200-byte MSS. Access links run at 10 Gb/s except
+for A's shared link in Experiment 5, which has a one-BDP DropTail queue.
+That access queue provides no PINT feedback. The experiment therefore checks
+whether the controller leaves core capacity unused when A is access-limited.
+
+The recorder writes 100 ms bins of application bytes delivered per connection,
+TCP payload received and sampled RTT per rank, and forward PPP bytes
+transmitted per bottleneck. Rank payload can include retransmissions.
+Link utilisation includes packet headers and is measured against provisioned
+capacity. Application goodput is compared with the wire-rate allocation as an
+upper bound. Experiment A records cwnd and distinguishes a candidate Omega
+increase from an actual increase applied at the sender. UDP consumes the
+physical link, but the PINT measured-rate term counts TCP payload. Use the
+observed U and boost records to establish whether the underutilisation gate
+was reached after release.
+
+Experiments B and 1 use a per-connection max-min target of `(x+200)/3` Mb/s
+for link-1 capacity `x`. For Experiment 2, the feasible A, B and C reference is
 `(100/3,100/3,100/3)`, `(200/3,200/3,200/3)`, `(100,100,100)`,
 `(100,150,150)`, and `(100,200,200)` as K increases from 1 to 5.
-The normalized Jain index uses each connection's goodput divided by its
-reference rate.
+Experiment 5 targets `(x,200−x)` Mb/s. Allocation-normalised fairness divides
+each connection's goodput by its own feasible share first. R_fair divides
+the population standard deviation by the sum of the connection rates,
+and figures show `1 − R_fair`. All-idle bins are excluded from fairness.
 
-Generated inputs and results are under
-`simulations/experiments/evaluation/experimentX/<duration>s/`; the
-corresponding summary CSVs and PDFs are under `simulations/plots/evaluation/`.
-Combined figures also have a standalone PDF for each panel. Experiment B
-uses one point per controller and link-1 capacity, averaging the per-second
-fairness values within each run before averaging across trials. Empty
-seconds are excluded from fairness. R_fair is the population standard
-deviation of the three goodputs divided by their sum and is plotted as
-1 − R_fair. Experiment A's trace uses the whole connection's application
-goodput. Its summary retains the affected subflow's TCP receive rate.
+Inputs, results, logs and figures use
+`evaluation/experimentX/<mode>/<duration>s/` beneath their respective
+simulation directories, with `clean` for A/B and `handover` for 1, 2 and 5.
+Experiments 3 and 4 include the variant in `<mode>`. The new matrix requires
+fresh endpoint CSVs. Combined figures also have standalone PDF panels.
 
 ## Earlier two-path suite
 

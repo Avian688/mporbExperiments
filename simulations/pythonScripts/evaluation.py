@@ -25,20 +25,25 @@ MECHANISMS = {'A': ('Delta', 'Omega'), 'B': ('OrbUncoupled', 'Alpha', 'Delta', '
 DURATION = 300
 TRIALS = 5
 RELEASE = 60
+HANDOVER_INTERVAL = 15
 RTTS = tuple(range(20, 201, 20))
 LINK_RATES = (20, 40, 60, 80, 100)
-SWEEPS = {'A': (0, 20, 40, 60, 80, 95), 'B': LINK_RATES, '1': LINK_RATES,
-          '2': (1, 2, 3, 4, 5), '3': RTTS, '4': RTTS,
-          '5': (3, 5, 10, 15, 20), '6': (1, 2, 4, 6, 8)}
-SWEEP_LABELS = {'A': 'Background load (Mbps)', '1': 'Link 1 capacity (Mbps)',
+SWEEPS = {'A': (*LINK_RATES[:-1], 95), 'B': LINK_RATES, '1': LINK_RATES,
+          '2': tuple(range(1, 6)), '3': RTTS, '4': (3, 5, 10, 15, 20), '5': LINK_RATES}
+VARIANTS = {'3': ('inter', 'intra'), '4': ('deterministic', 'random')}
+SWEEP_LABELS = {'A': 'Background load (Mbps)', 'B': 'Link 1 capacity (Mbps)', '1': 'Link 1 capacity (Mbps)',
                 '2': 'Subflows per connection (B and C)', '3': 'RTT (ms)',
-                '4': 'RTT (ms)', '5': 'Competing connections',
-                '6': 'Additional connections'}
+                '4': 'Competing connections', '5': 'Connection A access capacity (Mbps)'}
 ACCESS_MBPS = 10_000
+# The simulated UDP, IPv4 and PPP headers/trailer add 8, 20 and 7 bytes.
+UDP_WIRE_BYTES = MSS + 8 + 20 + 7
 
 
-def directory(experiment):
-    return ROOT / f'experiment{experiment}'
+def directory(experiment, variant, handover, duration):
+    mode = 'handover' if handover else 'clean'
+    if variant:
+        mode = f'{variant}-handover' if handover else variant
+    return ROOT / f'experiment{experiment}' / mode / f'{duration:g}s'
 
 
 def fair_rates(k):
@@ -48,52 +53,70 @@ def fair_rates(k):
     return (a, (100 * k - a) / 2, (100 * k - a) / 2)
 
 
-def scenario(experiment, value, trial, duration=DURATION):
+def sharing_paths(variant, connections, epoch, rng, previous=None):
+    if variant == 'deterministic':
+        # Rotate the connection with exclusive use of Link 1. All share Link 2.
+        return [[0, 1] if c == epoch % 3 else [1, 2] for c in range(connections)]
+    while True:
+        candidate = [rng.sample(range(3), 2) for _ in range(connections)]
+        if len({lane for ranks in candidate for lane in ranks}) < 3:
+            continue
+        if previous is None or any(set(old) != set(new) for old, new in zip(previous, candidate)):
+            return candidate
+
+
+def scenario(experiment, value, trial, duration=DURATION, *, variant=None, handover=None):
     # Independent streams keep route/outage draws distinct from start-time variation.
     starts_rng = random.Random(7999 + trial)
     routes_rng = random.Random(20_000 + trial)
     handover_rng = random.Random(30_000 + trial)
-    join = leave = None
+    if handover is None:
+        handover = experiment not in MECHANISMS
+    access_mbps = []
     ideal = None
     if experiment == 'A':
-        capacities, paths, rtts = [100, 100], [[0, 1]], [50]
+        capacities, paths = [100, 100], [[0, 1]]
     elif experiment in ('1', 'B'):
-        capacities, paths, rtts = [value, 100, 100], [[0, 1], [1, 2], [1, 2]], [50] * 3
+        capacities, paths = [value, 100, 100], [[0, 1], [1, 2], [1, 2]]
         ideal = [(value + 200) / 3] * 3
     elif experiment == '2':
-        capacities, paths, rtts = [100] * value, [[0], list(range(value)), list(range(value))], [50] * 3
+        capacities, paths = [100] * value, [[0], list(range(value)), list(range(value))]
         ideal = list(fair_rates(value))
-    elif experiment in ('3', '4'):
+    elif experiment == '3':
         capacities, paths = [100, 100], [[0, 1], [0, 1]]
-        rtts = [20, value] if experiment == '3' else [value, value]
+    elif experiment == '4':
+        capacities = [100] * 3
+        paths = sharing_paths(variant, value, 0, routes_rng)
     elif experiment == '5':
-        capacities, rtts = [100] * 3, [50] * value
-        paths = [routes_rng.sample(range(3), 2) for _ in rtts]
+        capacities, paths = [100, 100], [[0, 1], [0, 1]]
+        access_mbps = [value, ACCESS_MBPS]
+        ideal = [value, 200 - value]
     else:
-        capacities, rtts = [100, 100], [50] * (2 + value)
-        paths = [[0, 1] for _ in rtts]
-        offset = starts_rng.uniform(-0.5, 0.5)
-        join, leave = round(100 + offset, 6), round(200 + offset, 6)
+        raise ValueError(f'Unknown experiment {experiment}')
 
+    rtts = [[50] * len(ranks) for ranks in paths]
+    if experiment == '3':
+        rtts = [[20, 20], [value, value]] if variant == 'inter' else [[20, value], [20, value]]
     foreground = len(paths)
     starts = [round(starts_rng.uniform(1, 2), 6) for _ in paths]
-    if join is not None:
-        starts[2:] = [join] * (foreground - 2)
-    if experiment == 'A' and value:
+    if experiment == 'A':
         paths = paths + [[0]]
-        rtts = rtts + [50]
+        rtts.append([50])
 
     events = []
-    for time in range(15, math.ceil(duration), 15) if experiment not in MECHANISMS else ():
-        updated = [routes_rng.sample(range(3), 2) for _ in rtts] if experiment == '5' else paths
-        outage = handover_rng.randint(45, 120) / 1000
-        events.append(dict(down=time, up=round(time + outage, 6), paths=updated))
+    scheduled = range(HANDOVER_INTERVAL, math.ceil(duration), HANDOVER_INTERVAL) if handover or experiment == '4' else ()
+    previous = paths
+    for epoch, time in enumerate(scheduled, 1):
+        outage = handover_rng.randint(45, 120) / 1000 if handover else 0
+        if experiment == '4':
+            previous = sharing_paths(variant, value, epoch, routes_rng, previous)
+        events.append(dict(down=time, up=round(time + outage, 6), paths=previous))
 
-    return dict(experiment=experiment, value=value, trial=trial, duration=duration, capacities=capacities,
+    return dict(experiment=experiment, variant=variant, handover=handover, value=value, trial=trial,
+                duration=duration, capacities=capacities, access_mbps=access_mbps,
                 paths=paths, rtts=rtts, starts=starts, events=events, foreground=foreground,
-                join=join, leave=leave, ideal=ideal, background=value if experiment == 'A' else 0,
-                release=RELEASE if experiment == 'A' else None,
-                subflow_metrics=experiment in ('A', 'B', '1'))
+                ideal=ideal, background=value if experiment == 'A' else 0,
+                release=RELEASE if experiment == 'A' else None)
 
 
 def connect(event, source, source_gate, destination, destination_gate, rate, delay):
@@ -114,48 +137,26 @@ def write_routes(path, spec):
     for lane, rate in enumerate(spec['capacities']):
         for router in ('left', 'right'):
             set_channel(initial, f'{router}[{lane}]', 0, 'datarate', f'{rate}Mbps')
-    previous = spec['paths']
-    slots = max(map(len, previous))
-    if spec['leave'] is not None and spec['leave'] < spec['duration']:
-        departure = ET.SubElement(script, 'at', t=f'{spec["leave"]}s')
-        for c in range(2, spec['foreground']):
-            # Stop the departing source, including any data still queued below the app.
-            ET.SubElement(departure, 'crash', module=f'client[{c}]')
+    routed = spec['experiment'] in ('4', '5')
     for event in spec['events']:
-        down = ET.SubElement(script, 'at', t=f'{event["down"]}s')
-        up = ET.SubElement(script, 'at', t=f'{event["up"]}s')
-        for lane, rate in enumerate(spec['capacities']):
-            left, right = f'left[{lane}]', f'right[{lane}]'
-            for router in (left, right):
-                disconnect(down, router, 0)
-                ET.SubElement(down, 'crash', module=f'{router}.ppp[0]')
-            connect(up, left, 0, right, 0, rate, .5)
-            connect(up, right, 0, left, 0, rate, .5)
-
-        rewired = []
-        for c, (old, new) in enumerate(zip(previous, event['paths'], strict=True)):
-            for rank, (old_lane, new_lane) in enumerate(zip(old, new, strict=True)):
-                if old_lane != new_lane:
-                    rewired.append((c, rank, old_lane, new_lane))
-        # Disconnect every moving rank first so swaps have vacant destination gates.
-        for c, rank, old, _ in rewired:
-            gate = 1 + c * slots + rank
-            for host, side in (('client', 'left'), ('server', 'right')):
-                disconnect(down, f'{host}[{c}]', rank)
-                disconnect(down, f'{side}[{old}]', gate)
-        for c, rank, _, new in rewired:
-            gate = 1 + c * slots + rank
-            delay = (spec['rtts'][c] - 1) / 4
-            for host, side in (('client', 'left'), ('server', 'right')):
-                host, router = f'{host}[{c}]', f'{side}[{new}]'
-                connect(up, host, rank, router, gate, ACCESS_MBPS, delay)
-                connect(up, router, gate, host, rank, ACCESS_MBPS, delay)
-        for lane in range(len(spec['capacities'])):
-            for router in ('left', 'right'):
-                ET.SubElement(up, 'start', module=f'{router}[{lane}].ppp[0]')
-        if rewired:
+        if spec['handover']:
+            down = ET.SubElement(script, 'at', t=f'{event["down"]}s')
+            up = ET.SubElement(script, 'at', t=f'{event["up"]}s')
+            for lane, rate in enumerate(spec['capacities']):
+                left, right = f'left[{lane}]', f'right[{lane}]'
+                for router in (left, right):
+                    disconnect(down, router, 0)
+                    ET.SubElement(down, 'crash', module=f'{router}.ppp[0]')
+                connect(up, left, 0, right, 0, rate, .5)
+                connect(up, right, 0, left, 0, rate, .5)
+                for router in (left, right):
+                    ET.SubElement(up, 'start', module=f'{router}.ppp[0]')
+        else:
+            up = ET.SubElement(script, 'at', t=f'{event["up"]}s')
+        if routed:
+            ET.SubElement(up, 'set-paths', module='routeSteering', paths=json.dumps(event['paths']))
+        else:
             ET.SubElement(up, 'update', module='configurator')
-        previous = event['paths']
     write_scenario(path, script)
 
 
@@ -177,12 +178,18 @@ def case_name(spec, controller):
 def config_lines(spec, controller):
     tcp, algorithm, _, _ = PROTOCOLS[controller]
     name = spec['config']
+    experiment = spec['experiment']
     paths, rtts = spec['paths'], spec['rtts']
     lines = ['', f'[Config {name}]', 'seed-set = 1', f'sim-time-limit = {spec["duration"]:g}s',
              f'*.numConnections = {len(paths)}', f'*.bottlenecks = {len(spec["capacities"])}',
+             f'*.routed = {"true" if experiment in ("4", "5") else "false"}',
+             f'*.accessMbps = {json.dumps(spec["access_mbps"])}',
              f'*.rankSlots = {max(map(len, paths))}', f'*.paths = {json.dumps(paths)}',
              f'*.rttMs = {json.dumps(rtts)}', f'*.recorder.numConnections = {spec["foreground"]}',
-             f'*.recorder.firstConnectionRanks = {len(paths[0]) if spec["subflow_metrics"] else 0}',
+             '*.recorder.recordPathMetrics = true', '*.recorder.recordCoreLinks = true',
+             f'*.recorder.recordAccessLinks = {"true" if experiment == "5" else "false"}',
+             f'*.recorder.recordMechanismA = {"true" if experiment == "A" else "false"}',
+             f'*.recorder.recordMechanismB = {"true" if experiment == "B" else "false"}',
              f'*.recorder.outputFile = "results/{name}.staged.csv"',
              f'output-vector-file = "results/{name}.staged.vec"',
              f'output-scalar-file = "results/{name}.staged.sca"',
@@ -190,7 +197,8 @@ def config_lines(spec, controller):
              f'**.tcp.typename = "{tcp}"', f'**.tcp.tcpAlgorithmClass = "{algorithm}"']
     shuffle = controller in ('Delta', 'Omega')
     queue_type = 'MpOrbDeltaQueue' if shuffle else ('DropTailQueue' if tcp == 'MpTcp' else 'PintQueue')
-    reference_rtt = sum(rtts[:spec['foreground']]) / spec['foreground']
+    path_rtts = [rtt for connection in rtts[:spec['foreground']] for rtt in connection]
+    reference_rtt = sum(path_rtts) / len(path_rtts)
     for lane, capacity in enumerate(spec['capacities']):
         packets = math.ceil(capacity * 1000 * reference_rtt / (8 * MSS))
         for side in ('left', 'right'):
@@ -199,18 +207,22 @@ def config_lines(spec, controller):
                       f'{queue}.packetCapacity = {packets}']
             if shuffle and side == 'left':
                 lines += [f'{queue}.deltaShuffleFraction = 0.05', f'{queue}.deltaShuffleInterval = 0s']
+    if experiment == '5':
+        # Size the constrained access queue with the same one-BDP rule as the core.
+        packets = math.ceil(spec['access_mbps'][0] * 1000 * reference_rtt / (8 * MSS))
+        lines += ['*.entry[0].ppp[0].queue.typename = "DropTailQueue"',
+                  f'*.entry[0].ppp[0].queue.packetCapacity = {packets}']
     lines += ['**.ppp[*].queue.typename = "DropTailQueue"', '**.ppp[*].queue.packetCapacity = 1000',
               '*.client[*].numApps = 1', '*.server[*].numApps = 1']
     for c, start in enumerate(spec['starts']):
         ranks = len(paths[c])
         client, server = f'*.client[{c}]', f'*.server[{c}]'
         source, sink = f'{client}.app[0]', f'{server}.app[0]'
-        stop = spec['leave'] if spec['leave'] is not None and c >= 2 else spec['duration'] + 1
         lines += [f'{source}.typename = "MpTcpSessionApp"', f'{sink}.typename = "MpTcpSinkApp"',
                   f'{source}.connectAddress = "server[{c}]%ppp0"', f'{source}.connectPort = 1000',
                   f'{source}.localPort = 4000', f'{sink}.localPort = 1000',
-                  f'{source}.tOpen = {start}s', f'{source}.tSend = {start}s', f'{source}.tClose = {stop:.12g}s',
-                  f'{source}.abortAtClose = {"true" if stop <= spec["duration"] else "false"}',
+                  f'{source}.tOpen = {start}s', f'{source}.tSend = {start}s',
+                  f'{source}.tClose = {spec["duration"] + 1:.12g}s', f'{source}.abortAtClose = false',
                   f'{source}.sendBytes = 1MiB', f'{source}.keepBacklogged = true',
                   f'{source}.dataTransferMode = "bytecount"',
                   f'{sink}.serverThreadModuleType = "tcpgoodputapplications.applications.tcpapp.TcpGoodputSinkAppThread"',
@@ -222,7 +234,8 @@ def config_lines(spec, controller):
         source, sink = f'*.client[{c}].app[0]', f'*.server[{c}].app[0]'
         lines += [f'{source}.typename = "UdpBasicApp"', f'{sink}.typename = "UdpSink"',
                   f'{source}.destAddresses = "server[{c}]"', f'{source}.destPort = 5000', f'{sink}.localPort = 5000',
-                  f'{source}.messageLength = {MSS}B', f'{source}.sendInterval = {8 * MSS / (rate * 1e6):.12g}s',
+                  f'{source}.messageLength = {MSS}B',
+                  f'{source}.sendInterval = {8 * UDP_WIRE_BYTES / (rate * 1e6):.12g}s',
                   f'{source}.startTime = 0.5s', f'{source}.stopTime = {spec["release"]}s']
     return lines
 

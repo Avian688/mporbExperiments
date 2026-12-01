@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate, run and plot the numbered MPOrb evaluation and mechanism tests."""
+"""Generate, run and plot MPOrb mechanism microbenchmarks and main benchmarks."""
 
 import argparse
 import hashlib
@@ -9,26 +9,40 @@ import os
 import signal
 
 from evaluation import (
-    DURATION, MAIN, MECHANISMS, NED, PROTOCOLS, SWEEPS, TRIALS,
+    DURATION, MAIN, MECHANISMS, NED, PROTOCOLS, ROOT, SWEEPS, TRIALS, VARIANTS,
     base_config, case_name, config_lines, directory, generate, scenario,
 )
 from runExperiments import PROJECTS, SAMPLES_DIR, SIM_DIR, libraries, logged, parallel, tool
 
 
-def build_matrix(args, experiment):
+def build_matrix(args, experiment, variant, handover):
     protocols = MECHANISMS.get(experiment, MAIN)
+    values = (3,) if variant == 'deterministic' else SWEEPS[experiment]
     matrix = []
-    for value in SWEEPS[experiment]:
+    for value in values:
         if args.values and value not in args.values:
             continue
         for trial in range(1, args.trials + 1):
-            spec = scenario(experiment, value, trial, args.duration)
+            spec = scenario(experiment, value, trial, args.duration, variant=variant, handover=handover)
             for controller in protocols:
                 if args.protocols and controller not in args.protocols:
                     continue
                 matrix.append(dict(spec, controller=controller, config=case_name(spec, controller),
                                    scenario=f'scenarios/V{value}_Run{trial}.xml'))
     return matrix
+
+
+def selected_modes(args):
+    for experiment in dict.fromkeys(args.experiments):
+        for variant in VARIANTS.get(experiment, (None,)):
+            if args.variants and variant not in args.variants:
+                continue
+            if experiment == '4':
+                modes = {'on': (True,), 'off': (False,), 'both': (True, False)}[args.experiment4_handover]
+            else:
+                modes = (experiment not in MECHANISMS,)
+            for handover in modes:
+                yield experiment, variant, handover
 
 
 def command(config, binaries):
@@ -68,7 +82,7 @@ def simulate(job):
         if previous == {'fingerprint': fingerprint, 'bytes': output.stat().st_size}:
             return name
     staged.unlink(missing_ok=True)
-    log = SIM_DIR / 'logs' / 'evaluation' / root.parent.name / root.name / f'{name}.log'
+    log = SIM_DIR / 'logs' / 'evaluation' / root.relative_to(ROOT) / f'{name}.log'
     if not logged(command(spec, binaries), root, log, timeout) or not staged.is_file():
         raise RuntimeError(f'{name} failed; inspect {log}')
     for extension in ('.vec', '.vci', '.sca'):
@@ -82,8 +96,13 @@ def simulate(job):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--experiments', nargs='+', choices=tuple(SWEEPS), default=tuple(SWEEPS))
+    parser.add_argument('--experiments', nargs='+', choices=tuple(SWEEPS), default=tuple(SWEEPS),
+                        help='Select lettered mechanism tests or numbered main benchmarks (default: all)')
     parser.add_argument('--protocols', nargs='+', choices=tuple(PROTOCOLS))
+    parser.add_argument('--variants', nargs='+', choices=tuple(v for variants in VARIANTS.values() for v in variants),
+                        help='Select only the named Experiment 3 or 4 configurations')
+    parser.add_argument('--experiment4-handover', choices=('on', 'off', 'both'), default='on',
+                        help='Run Experiment 4 with outages, with clean route changes, or both (default: on)')
     parser.add_argument('--values', nargs='+', type=int, help='Limit the sweep to these values')
     parser.add_argument('--trials', type=int, default=TRIALS)
     parser.add_argument('--cores', type=int, default=1)
@@ -97,21 +116,22 @@ def main():
         parser.error('Use positive trials and cores and a duration above 2 s')
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('Use a finite positive timeout')
-    if args.duration < 211 and '6' in args.experiments and args.step in ('all', 'plot') and not args.dry_run:
-        parser.error('Use at least 211 s to plot arrivals and departures')
-    if args.duration < 65 and 'A' in args.experiments and args.step in ('all', 'plot') and not args.dry_run:
-        parser.error('Use at least 65 s to plot subflow recovery')
-    matrices = {experiment: build_matrix(args, experiment) for experiment in dict.fromkeys(args.experiments)}
+    matrices = {mode: build_matrix(args, *mode) for mode in selected_modes(args)}
     if not any(matrices.values()):
         parser.error('No matching experiment configurations')
+    if args.step in ('all', 'plot') and not args.dry_run:
+        if args.duration <= 11:
+            parser.error('Use more than 11 s to plot results after warm-up')
+        if args.duration < 65 and matrices.get(('A', None, False)):
+            parser.error('Use at least 65 s to plot subflow recovery')
     print(f'{sum(map(len, matrices.values()))} evaluation runs selected', flush=True)
     if args.step in ('all', 'simulate') and not args.dry_run:
         binaries, signatures = library_inputs()
-    for experiment, matrix in matrices.items():
+    for (experiment, variant, handover), matrix in matrices.items():
         if not matrix:
             continue
-        root = directory(experiment) / f'{args.duration:g}s'
-        print(f'Experiment {experiment}: {len(matrix)} runs, {root}', flush=True)
+        root = directory(experiment, variant, handover, args.duration)
+        print(f'Experiment {experiment} ({root.parent.name}): {len(matrix)} runs, {root}', flush=True)
         if args.dry_run:
             for spec in matrix:
                 print(spec['config'])

@@ -1,0 +1,74 @@
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+import xml.etree.ElementTree as ET
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'simulations' / 'pythonScripts'))
+
+import evaluation
+import runEvaluation
+
+
+class EvaluationTests(unittest.TestCase):
+    def test_numbered_cases_pair_starts_routes_and_handover_times(self):
+        args = SimpleNamespace(experiments=evaluation.SWEEPS, variants=None, experiment4_handover='on',
+                               values=None, trials=5, duration=300, protocols=None)
+        total = 0
+        timings = {}
+        for experiment, variant, handover in runEvaluation.selected_modes(args):
+            self.assertEqual(handover, experiment.isdigit())
+            matrix = runEvaluation.build_matrix(args, experiment, variant, handover)
+            total += len(matrix)
+            per_case = {}
+            for spec in matrix:
+                inputs = (spec['starts'], spec['paths'], spec['events'])
+                key = (spec['value'], spec['trial'])
+                self.assertEqual(per_case.setdefault(key, inputs), inputs)
+                if handover:
+                    events = [(event['down'], event['up']) for event in spec['events']]
+                    self.assertEqual([down for down, _ in events], list(range(15, 300, 15)))
+                    self.assertTrue(all(.045 <= round(up - down, 3) <= .120 for down, up in events))
+                    self.assertEqual(timings.setdefault(spec['trial'], events), events)
+                else:
+                    self.assertFalse(spec['events'])
+        self.assertEqual(total, 1175)
+
+    def test_dynamic_assignments_are_paired_and_published_on_reconnect(self):
+        for variant in evaluation.VARIANTS['4']:
+            with self.subTest(variant=variant), TemporaryDirectory() as temp:
+                clean = evaluation.scenario('4', 3, 1, 61, variant=variant, handover=False)
+                hard = evaluation.scenario('4', 3, 1, 61, variant=variant)
+                self.assertEqual(clean['paths'], hard['paths'])
+                previous = clean['paths']
+                for base, outage in zip(clean['events'], hard['events'], strict=True):
+                    paths = base['paths']
+                    self.assertEqual(paths, outage['paths'])
+                    self.assertNotEqual([set(ranks) for ranks in previous], [set(ranks) for ranks in paths])
+                    self.assertTrue(all(len(set(ranks)) == 2 for ranks in paths))
+                    self.assertEqual({lane for ranks in paths for lane in ranks}, {0, 1, 2})
+                    previous = paths
+                for spec in (clean, hard):
+                    path = Path(temp) / 'schedule.xml'
+                    evaluation.write_routes(path, spec)
+                    tree = ET.parse(path)
+                    self.assertEqual(len(tree.findall('.//disconnect')), 6 * len(spec['events']) if spec['handover'] else 0)
+                    by_time = {float(node.attrib['t'][:-1]): node for node in tree.findall('at')}
+                    for event in spec['events']:
+                        commands = by_time[event['up']]
+                        self.assertEqual(commands[-1].tag, 'set-paths')
+                        self.assertEqual(json.loads(commands[-1].attrib['paths']), event['paths'])
+
+    def test_rtt_layouts_and_feasible_access_allocation(self):
+        inter = evaluation.scenario('3', 100, 1, variant='inter')
+        intra = evaluation.scenario('3', 100, 1, variant='intra')
+        self.assertEqual(inter['rtts'], [[20, 20], [100, 100]])
+        self.assertEqual(intra['rtts'], [[20, 100], [20, 100]])
+        self.assertEqual(inter['events'], intra['events'])
+        for capacity in evaluation.LINK_RATES:
+            access = evaluation.scenario('5', capacity, 1)
+            self.assertEqual(access['paths'], [[0, 1], [0, 1]])
+            self.assertEqual(access['access_mbps'], [capacity, 10000])
+            self.assertEqual(access['ideal'], [capacity, 200 - capacity])
