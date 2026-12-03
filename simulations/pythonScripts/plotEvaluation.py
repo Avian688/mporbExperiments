@@ -279,6 +279,9 @@ def max_min_allocation(paths, capacities):
     return rates
 
 
+DETERMINISTIC_ROLES = ('gains_link1', 'loses_link1', 'unchanged')
+
+
 def route_events(spec, trace):
     events, paths_out, aligned = [], [], []
     previous = spec['paths']
@@ -298,9 +301,13 @@ def route_events(spec, trace):
         role_rates = []
         if deterministic:
             # Follow the same rank in each role across the switch from or to Link 1.
+            role_connections = []
             for routes in (event['paths'], previous):
                 connection, lanes = next((c, lanes) for c, lanes in enumerate(routes) if 0 in lanes)
+                role_connections.append(connection)
                 role_rates.append(trace.ranks[connection, lanes.index(0) + 1]['rx_mbps'])
+            unchanged, = set(range(trace.apps.shape[1])) - set(role_connections)
+            role_connections.append(unchanged)
         windows = ((down - 5, down), (up, min(next_change, up + 3)),
                    (up + 5, min(next_change, up + 10)))
         labels = ('before', 'early', 'settled')
@@ -309,11 +316,17 @@ def route_events(spec, trace):
         for label, (start, end) in zip(labels, windows):
             rates = window_average(trace, trace.apps, start, end)
             ideal = previous_target if label == 'before' else target
-            second_fairness = [fairness(window_average(trace, trace.apps, start + k, start + k + 1))[0]
-                               for k in range(int(np.floor(end - start + 1e-9)))]
-            row.update({f'{label}_goodput_mbps': rates.sum(), f'{label}_jain': finite_mean(second_fairness),
+            second_rates = [window_average(trace, trace.apps, start + k, start + k + 1)
+                            for k in range(int(np.floor(end - start + 1e-9)))]
+            jain, _, r_fair = fairness(np.asarray(second_rates).reshape(-1, trace.apps.shape[1]))
+            row.update({f'{label}_goodput_mbps': rates.sum(), f'{label}_jain': finite_mean(jain),
                         f'{label}_allocation_error_pct': allocation_error(rates, ideal),
                         f'{label}_core_util_pct': 100 * window_average(trace, trace.links, start, end).sum() / capacity})
+            if label == 'settled':
+                row['settled_mean_second_r_fair'] = finite_mean(r_fair)
+                if deterministic:
+                    for role, connection in zip(DETERMINISTIC_ROLES, role_connections):
+                        row[f'settled_{role}_goodput_mbps'] = rates[connection]
         full_seconds = [window_average(trace, trace.apps, up + k, up + k + 1)
                         for k in range(int(np.floor(next_change - up + 1e-9)))]
         row['convergence_observable'] = len(full_seconds) >= 3
@@ -499,6 +512,114 @@ def fairness_goodput_plots(plt, output, groups):
         save_pdf(plt, fig, output / filename)
 
 
+def add_trial_ellipse(ax, points, centre, colour):
+    from matplotlib.patches import Ellipse
+
+    if len(points) > 1 and np.any(np.ptp(points, axis=0) > 0):
+        variances, axes = np.linalg.eigh(np.cov(points, rowvar=False))
+        height, width = 2 * np.sqrt(np.maximum(variances, 0))
+        angle = np.degrees(np.arctan2(axes[1, 1], axes[0, 1]))
+        ax.add_patch(Ellipse(centre, width, height, angle=angle, facecolor=colour,
+                             edgecolor=colour, alpha=.25, linewidth=.7))
+
+
+def route_fairness_goodput_plots(plt, output, groups, variant):
+    from matplotlib.ticker import MaxNLocator
+
+    markers = {'Omega': 'h', 'OrbUncoupled': 'D', 'CubicUncoupled': 'x', 'OLIA': 's', 'BALIA': '^'}
+    populations = defaultdict(dict)
+    for (controller, value), trials in groups.items():
+        points = [(1 - row['settled_mean_second_r_fair'], row['settled_goodput_mbps']) for row in trials]
+        points = np.asarray(points).reshape(-1, 2)
+        valid = points[np.isfinite(points).all(axis=1)]
+        if len(valid):
+            populations[value][controller] = valid
+
+    def draw(ax, population):
+        for controller, points in population.items():
+            _, _, name, colour = PROTOCOLS[controller]
+            centre = points.mean(axis=0)
+            add_trial_ellipse(ax, points, centre, colour)
+            ax.plot(*centre, marker=markers[controller], markersize=6, linestyle='none',
+                    color=colour, label=name)
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=5))
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
+        ax.grid(alpha=.2)
+
+    def legend(fig, axes):
+        handles = {handle.get_label(): handle for ax in axes for handle in ax.lines}
+        fig.legend(handles.values(), handles.keys(), loc='upper center', ncol=len(handles),
+                   fontsize='small', columnspacing=1.1, handletextpad=.4)
+
+    ylabel = 'Aggregate goodput (Mb/s)'
+    for value, population in sorted(populations.items()):
+        fig, ax = plt.subplots(figsize=(6.5, 2.7))
+        fig.subplots_adjust(top=.8, bottom=.21)
+        draw(ax, population)
+        ax.set(xlabel=R_FAIR_LABEL, ylabel=ylabel, xlim=(min(.98, ax.get_xlim()[0]), 1.005))
+        legend(fig, [ax])
+        filename = f'goodput_r_fair_{value}' if variant == 'random' else 'goodput_r_fair'
+        save_pdf(plt, fig, output / filename)
+
+    if len(populations) > 1:
+        columns = min(3, len(populations))
+        rows = (len(populations) + columns - 1) // columns
+        fig, axes = plt.subplots(rows, columns, figsize=(3.2 * columns, 2.05 * rows + .55),
+                                 sharex=True, sharey=True, squeeze=False)
+        fig.subplots_adjust(left=.09, right=.98, bottom=.15, top=.86, wspace=.22, hspace=.45)
+        for ax, (value, population) in zip(axes.flat, sorted(populations.items())):
+            draw(ax, population)
+            ax.set_title(f'{value} connections')
+            ax.tick_params(labelbottom=True)
+        for ax in list(axes.flat)[len(populations):]:
+            ax.remove()
+        axes[0, 0].set_xlim(min(.98, axes[0, 0].get_xlim()[0]), 1.005)
+        fig.supxlabel(R_FAIR_LABEL, y=.035)
+        fig.supylabel(ylabel, x=.015)
+        legend(fig, fig.axes)
+        save_pdf(plt, fig, output / 'goodput_r_fair')
+
+
+def deterministic_connection_goodput_plot(plt, output, groups):
+    from matplotlib.lines import Line2D
+    from matplotlib.ticker import MaxNLocator
+
+    markers = ('^', 'o', '+')
+    role_labels = ('Gains private link', 'Loses private link', 'Routes stay the same')
+    fields = ('settled_mean_second_r_fair', *(f'settled_{role}_goodput_mbps' for role in DETERMINISTIC_ROLES))
+    fig, ax = plt.subplots(figsize=(6.5, 3.05))
+    fig.subplots_adjust(top=.74, bottom=.19)
+    controller_handles = []
+    for (controller, _), trials in groups.items():
+        samples = np.asarray([[row[field] for field in fields] for row in trials]).reshape(-1, len(fields))
+        samples = samples[np.isfinite(samples).all(axis=1)]
+        if not len(samples):
+            continue
+        _, _, name, colour = PROTOCOLS[controller]
+        controller_handles.append(Line2D([], [], color=colour, linewidth=2, label=name))
+        for column, marker in enumerate(markers, start=1):
+            points = np.column_stack((1 - samples[:, 0], samples[:, column]))
+            centre = points.mean(axis=0)
+            add_trial_ellipse(ax, points, centre, colour)
+            ax.plot(*centre, color=colour, marker=marker, markerfacecolor='none',
+                    markersize=6, markeredgewidth=1.1, linestyle='none')
+
+    if not controller_handles:
+        plt.close(fig)
+        return
+    ax.set(xlabel=R_FAIR_LABEL, ylabel='Connection goodput (Mb/s)', xlim=(min(.98, ax.get_xlim()[0]), 1.005))
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=5))
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
+    ax.grid(alpha=.2)
+    fig.legend(handles=controller_handles, loc='upper center', ncol=len(controller_handles),
+               fontsize='small', columnspacing=1.1, handletextpad=.4)
+    role_handles = [Line2D([], [], color='0.25', marker=marker, markerfacecolor='none',
+                           linestyle='none', label=label) for marker, label in zip(markers, role_labels)]
+    fig.legend(handles=role_handles, loc='upper center', bbox_to_anchor=(.5, .9),
+               ncol=len(role_handles), fontsize='small', columnspacing=1.1, handletextpad=.4)
+    save_pdf(plt, fig, output / 'connection_goodput_r_fair')
+
+
 def trace_panels(plt, output, panels, series, prefix, bounds, xlabel, reference):
     def draw(ax, metric, ylabel):
         for controller, (time, fields) in series.items():
@@ -617,7 +738,13 @@ def load_report(root, spec):
         summary.update(convergence_s=finite_mean([row['convergence_s'] for row in events]),
                        convergence_pct=100 * finite_mean([np.isfinite(row['convergence_s']) for row in events
                                                          if row['convergence_observable']]),
-                       allocation_error_pct=finite_mean([row['settled_allocation_error_pct'] for row in events]))
+                       allocation_error_pct=finite_mean([row['settled_allocation_error_pct'] for row in events]),
+                       settled_goodput_mbps=finite_mean([row['settled_goodput_mbps'] for row in events]),
+                       settled_mean_second_r_fair=finite_mean([row['settled_mean_second_r_fair'] for row in events]))
+        if spec['variant'] == 'deterministic':
+            for role in DETERMINISTIC_ROLES:
+                field = f'settled_{role}_goodput_mbps'
+                summary[field] = finite_mean([row[field] for row in events])
     return Report(spec, trace if number == 'A' else None, summary, connections, subflows, links,
                   events, event_subflows, aligned)
 
@@ -645,6 +772,11 @@ def plot(root, specs):
             fairness_goodput_plots(plt, output, groups)
         if number == '3':
             rtt_subflow_plots(plt, output, groups, specs)
+        if number == '4':
+            variant = specs[0]['variant']
+            route_fairness_goodput_plots(plt, output, groups, variant)
+            if variant == 'deterministic':
+                deterministic_connection_goodput_plot(plt, output, groups)
         for value, value_reports in sorted(by_value.items()):
             if number == 'A':
                 mechanism_a_traces(plt, output, value, value_reports)
