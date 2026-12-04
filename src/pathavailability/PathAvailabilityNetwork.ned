@@ -29,6 +29,7 @@ network PathAvailabilityNetwork
         int satsPerPlane = default(22);
         int numOfPlanes = default(72);
         bool enableInterSatelliteLinks = default(true);
+        @display("bgb=2160,1080");
     submodules:
         configurator: PathAvailabilityConfigurator;
         satellite[numOfSats]: LaserSatellitePPP {
