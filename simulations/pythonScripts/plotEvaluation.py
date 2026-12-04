@@ -1,6 +1,7 @@
 """Process compact MPOrb counters into comparison figures and analysis tables."""
 
 import csv
+import math
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -9,6 +10,8 @@ import numpy as np
 from evaluation import PROTOCOLS, ROOT, SWEEP_LABELS
 from experiments import SIM_DIR
 from plotStyle import MARKERS, RTT_SIZE, TRACE_SIZE, plot_style, save_figure
+
+EVALUATION_MARKERS = {**MARKERS, 'LeoCCUncoupled': 'x', 'SaTCPUncoupled': 'v', 'OLIA': 's', 'BALIA': '^'}
 
 
 @dataclass
@@ -447,7 +450,7 @@ def sweep_panel(ax, xlabel, panel, groups, values, ideal):
         spread = [(avg - series.min(), series.max() - avg) if len(series) else (0, 0)
                   for avg, series in zip(averages, runs)]
         ax.errorbar(values, averages, yerr=np.maximum(0, np.asarray(spread).T), color=colour,
-                    marker=MARKERS.get(controller, 'o'), markersize=3.5, linewidth=.5,
+                    marker=EVALUATION_MARKERS.get(controller, 'o'), markersize=3.5, linewidth=.5,
                     elinewidth=.65, capsize=2, label=name)
     if ax.containers:
         reference_line(ax, values, ideal, metric)
@@ -526,7 +529,8 @@ def add_trial_ellipse(ax, points, centre, colour):
 def route_fairness_goodput_plots(plt, output, groups, variant):
     from matplotlib.ticker import MaxNLocator
 
-    markers = {'Omega': 'h', 'OrbUncoupled': 'D', 'CubicUncoupled': 'x', 'OLIA': 's', 'BALIA': '^'}
+    markers = {'Omega': 'h', 'OrbUncoupled': 'D', 'LeoCCUncoupled': 'x', 'SaTCPUncoupled': 'v',
+               'OLIA': 's', 'BALIA': '^'}
     populations = defaultdict(dict)
     for (controller, value), trials in groups.items():
         points = [(1 - row['settled_mean_second_r_fair'], row['settled_goodput_mbps']) for row in trials]
@@ -749,6 +753,70 @@ def load_report(root, spec):
                   events, event_subflows, aligned)
 
 
+def bandwidth_epochs(spec, trace):
+    starts = [dict(up=0, down=0, capacities=spec['capacities']), *spec['events']]
+    stops = [event['down'] for event in spec['events']] + [spec['duration']]
+    for epoch, (event, stop) in enumerate(zip(starts, stops)):
+        capacity = event['capacities'][0]
+        left = event['up'] + 5 if epoch else 10
+        right = min(stop, left + 5)
+        row = dict(epoch=epoch, down_s=event['down'], up_s=event['up'], next_down_s=stop,
+                   value=capacity, link_1_capacity_mbps=capacity, controller=spec['controller'], trial=spec['trial'],
+                   config=spec['config'])
+        if right - left >= 1:
+            rates = window_average(trace, trace.apps, left, right)
+            second_rates = [window_average(trace, trace.apps, left + offset, left + offset + 1)
+                            for offset in range(math.floor(right - left + 1e-9))]
+            jain, ratio, r_fair = fairness(np.asarray(second_rates))
+            wire = window_average(trace, trace.links, left, right)
+            row.update(measure_start_s=left, measure_end_s=right, a_mbps=rates[0], b_mbps=rates[1],
+                       c_mbps=rates[2], aggregate_mbps=rates.sum(),
+                       a_rank2_mbps=window_average(trace, trace.ranks[0, 2]['rx_mbps'], left, right),
+                       core_util_pct=100 * wire.sum() / sum(event['capacities']),
+                       mean_second_jain=finite_mean(jain), mean_second_ratio=finite_mean(ratio),
+                       mean_second_r_fair=finite_mean(r_fair),
+                       allocation_error_pct=allocation_error(rates, np.full(3, (capacity + 200) / 3)))
+            for link, (rate, limit) in enumerate(zip(wire, event['capacities']), 1):
+                row[f'link_{link}_wire_mbps'] = rate
+                row[f'link_{link}_util_pct'] = 100 * rate / limit
+            for (connection, rank), fields in trace.ranks.items():
+                row[f'connection_{connection}_rank_{rank}_mbps'] = window_average(trace, fields['rx_mbps'], left, right)
+        yield row
+
+
+def plot_dynamic_bandwidth(plt, output, root, specs):
+    rows = []
+    per_trial = defaultdict(list)
+    timelines = defaultdict(list)
+    for spec in specs:
+        trace = read_run(root, spec)
+        for row in bandwidth_epochs(spec, trace):
+            rows.append(row)
+            if 'measure_start_s' in row:
+                per_trial[row['controller'], row['value'], row['trial']].append(row)
+        timelines[spec['controller']].append(one_second_rates(trace))
+    write_csv(output / 'bandwidth_epochs.csv', rows)
+    groups = defaultdict(list)
+    panels = (*CURVES['1'], ('aggregate_mbps', GOODPUT_LABEL), ('allocation_error_pct', ALLOCATION_ERROR_LABEL))
+    for (controller, capacity, trial), epochs in per_trial.items():
+        summary = {metric: finite_mean([epoch[metric] for epoch in epochs]) for metric, _ in panels}
+        groups[controller, capacity].append(dict(summary, controller=controller, value=capacity, trial=trial))
+    write_csv(output / 'runs.csv', [row for trials in groups.values() for row in trials])
+    references = [dict(value=capacity, ideal=[(capacity + 200) / 3] * 3)
+                  for capacity in sorted({capacity for _, capacity in groups})]
+    series = {}
+    for controller, trials in timelines.items():
+        rates = finite_mean(trials)
+        series[controller] = np.arange(len(rates)) + .5, dict(a_mbps=rates[:, 0], aggregate_mbps=rates.sum(axis=1))
+    duration = specs[0]['duration']
+    changes = [('x', event['down'], None) for event in specs[0]['events']]
+    with plot_style(aggregate=True):
+        sweep_plot(plt, output, '1', groups, references, panels=panels)
+        trace_panels(plt, output, (CONNECTION_CURVES[0], ('aggregate_mbps', GOODPUT_LABEL)),
+                     series, 'bandwidth_change', (0, duration), 'Time (s)',
+                     {'a_mbps': changes, 'aggregate_mbps': changes})
+
+
 def plot(root, specs):
     import matplotlib
     matplotlib.use('Agg')
@@ -756,6 +824,10 @@ def plot(root, specs):
 
     output = SIM_DIR / 'plots' / 'evaluation' / root.relative_to(ROOT)
     output.mkdir(parents=True, exist_ok=True)
+    if specs[0]['variant'] == 'dynamic':
+        plot_dynamic_bandwidth(plt, output, root, specs)
+        print(f'Plots and summaries: {output}', flush=True)
+        return
     reports = [load_report(root, spec) for spec in specs]
     number = specs[0]['experiment']
     groups = defaultdict(list)

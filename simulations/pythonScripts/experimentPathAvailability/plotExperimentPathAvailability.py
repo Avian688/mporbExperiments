@@ -1,0 +1,192 @@
+"""Summarise the path and attachment samples without replaying the network."""
+
+import csv
+import gzip
+import json
+import math
+
+import numpy as np
+
+from runExperimentPathAvailability import BANDS, write_csv
+
+
+RTT_BUDGET_MS = 20
+STATES = {'offline': 0, 'unreachable': 1, 'direct': 2, 'core': 3}
+STYLES = (('#176498', 'o'), ('#008060', 's'), ('#BA581F', '^'))
+
+
+def load_samples(root, study):
+    duration, pairs, k = (study[key] for key in ('duration_s', 'pair_count', 'k'))
+    counts = np.zeros((duration, pairs), dtype=np.uint8)
+    states = np.zeros_like(counts)
+    overhead = np.full((duration, pairs, k), np.nan, dtype=np.float32)
+    expected = ['time_s', 'pair_id', 'state', 'path_count', 'shortest_rtt_ms',
+                *(f'rank{rank}_rtt_ms' for rank in range(1, k + 1))]
+    with gzip.open(root / 'samples.csv.gz', 'rt', encoding='utf-8', newline='') as source:
+        reader = csv.reader(source)
+        if next(reader, None) != expected:
+            raise ValueError('Unexpected path availability sample columns')
+        rows = 0
+        for row in reader:
+            second, pair_id = divmod(rows, pairs)
+            if (second >= duration or len(row) != len(expected) or int(row[1]) != pair_id or
+                    abs(float(row[0]) - (second + study['sample_offset_s'])) > 1e-5):
+                raise ValueError(f'Missing or out-of-order path sample at second {second}, pair {pair_id}')
+            count = int(row[3])
+            state = STATES[row[2]]
+            if (not 0 <= count <= k or bool(count) != (state >= STATES['direct']) or
+                    (state == STATES['direct'] and count != 1) or any(row[5 + count:])):
+                raise ValueError(f'Invalid rank count at second {second}, pair {pair_id}')
+            counts[second, pair_id] = count
+            states[second, pair_id] = state
+            if count:
+                shortest = float(row[4])
+                ranked = [float(value) for value in row[5:5 + count]]
+                if (not math.isfinite(shortest) or shortest < 0 or
+                        any(not math.isfinite(value) or value + 1e-6 < shortest for value in ranked) or
+                        any(first > second for first, second in zip(ranked, ranked[1:]))):
+                    raise ValueError(f'Invalid RTTs at second {second}, pair {pair_id}')
+                overhead[second, pair_id, :count] = np.maximum(0, np.asarray(ranked) - shortest)
+            elif row[4]:
+                raise ValueError(f'Unexpected RTT at second {second}, pair {pair_id}')
+            rows += 1
+        if rows != duration * pairs:
+            raise ValueError(f'Incomplete run. Expected {duration * pairs:,} path samples, read {rows:,}')
+    return counts, states, overhead
+
+
+def terminal_outages(root, duration, site_count):
+    outages = [[] for _ in range(site_count)]
+    down_since = [None] * site_count
+    current = [-2] * site_count
+    last_time = 0.
+    with (root / 'attachments.csv').open(encoding='utf-8', newline='') as source:
+        for row in csv.DictReader(source):
+            site, old, new = (int(row[key]) for key in ('site_id', 'old_satellite', 'new_satellite'))
+            time = float(row['time_s'])
+            if (not 0 <= site < site_count or not last_time <= time <= duration or current[site] != old or
+                    new < -1 or new == old or (old == -2 and time != 0)):
+                raise ValueError(f'Invalid attachment transition {row}')
+            current[site] = new
+            last_time = time
+            if new == -1:
+                down_since[site] = time
+            elif down_since[site] is not None:
+                outages[site].append((down_since[site], time))
+                down_since[site] = None
+    if -2 in current:
+        raise ValueError('Some terminals are missing their initial attachment state')
+    for site, start in enumerate(down_since):
+        if start is not None:
+            outages[site].append((start, duration))
+    return outages
+
+
+def connected_seconds(duration, first_outages, second_outages):
+    """Subtract the union of both endpoints' actual outages from each second."""
+    merged = []
+    for start, end in sorted([*first_outages, *second_outages]):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        elif start < end:
+            merged.append((start, end))
+    result = np.ones(duration)
+    for start, end in merged:
+        seconds = np.arange(int(start), math.ceil(end))
+        result[seconds] -= np.minimum(end, seconds + 1) - np.maximum(start, seconds)
+    return np.clip(result, 0, 1)
+
+
+def study_summary(root, output):
+    study = json.loads((root / 'study.json').read_text(encoding='utf-8'))
+    with (root / 'pairs.csv').open(encoding='utf-8', newline='') as source:
+        pairs = list(csv.DictReader(source))
+    if len(pairs) != study['pair_count'] or [int(row['pair_id']) for row in pairs] != list(range(len(pairs))):
+        raise ValueError('Pair list does not match the path samples')
+    duration = study['duration_s']
+    ranks = np.arange(1, study['k'] + 1)
+    counts, states, overhead = load_samples(root, study)
+    qualified = (overhead <= RTT_BUDGET_MS).sum(axis=-1)
+    outages = terminal_outages(root, duration, study['site_count'])
+    weights = np.column_stack([connected_seconds(duration, outages[int(row['source'])], outages[int(row['destination'])])
+                               for row in pairs])
+    bands = {band: np.array([row['band'] == band for row in pairs]) for band in BANDS}
+    atlantic = np.array([row['atlantic'] == '1' for row in pairs])
+    groups = {'All sampled': np.ones(len(pairs), dtype=bool), **bands, 'North America–Europe': atlantic}
+
+    periods = [(0, duration)]
+    if duration > 1500:
+        periods.extend((start, min(duration, start + 1500)) for start in range(0, duration, 1500))
+    availability = []
+    for start, end in periods:
+        for label, mask in groups.items():
+            if not mask.any():
+                continue
+            time = weights[start:end, mask]
+            n = time.size  # All pair-seconds, including unavailable time.
+            direct = (time * (states[start:end, mask] == STATES['direct'])).sum()
+            for rank in ranks:
+                available = (time * (counts[start:end, mask] >= rank)).sum()
+                budget = (time * (qualified[start:end, mask] >= rank)).sum()
+                availability.append(dict(group=label, start_s=start, end_s=end, k=rank, pairs=int(mask.sum()),
+                                         pair_seconds=n, attachment_available_pct=100 * time.sum() / n,
+                                         direct_same_satellite_pct=100 * direct / n,
+                                         path_available_pct=100 * available / n,
+                                         within_rtt_budget_pct=100 * budget / n))
+    write_csv(output / 'availability.csv', availability)
+
+    rtt_rows = []
+    for label, mask in groups.items():
+        if not mask.any():
+            continue
+        for rank in ranks:
+            values = overhead[:, mask, rank - 1]
+            values = values[np.isfinite(values)]
+            median, p95 = np.percentile(values, [50, 95]) if values.size else (np.nan, np.nan)
+            rtt_rows.append(dict(group=label, rank=rank, samples=values.size,
+                                 median_overhead_ms=median, p95_overhead_ms=p95))
+    write_csv(output / 'rank_rtt.csv', rtt_rows)
+    return ranks, [row for row in availability if row['start_s'] == 0 and row['end_s'] == duration], rtt_rows
+
+
+def plot(root, output):
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+
+    output.mkdir(parents=True, exist_ok=True)
+    ranks, availability, rtt = study_summary(root, output)
+
+    def axes(xlabel, ylabel):
+        figure, axis = plt.subplots(figsize=(5.2, 3.15), layout='constrained')
+        axis.set(xlabel=xlabel, ylabel=ylabel, xticks=ranks, xlim=(.8, ranks[-1] + .2))
+        axis.grid(axis='y', alpha=.24)
+        axis.spines[['top', 'right']].set_visible(False)
+        return figure, axis
+
+    for metric, filename, label in (
+        ('path_available_pct', 'path_availability', r'Pair-time with at least $K$ paths (%)'),
+        ('within_rtt_budget_pct', 'path_availability_within_20ms',
+         'Pair-time with at least $K$ paths\nwithin 20 ms of shortest (%)'),
+    ):
+        fig, ax = axes(r'Required paths ($K$)', label)
+        for band, (colour, marker) in zip(BANDS, STYLES):
+            ax.plot(ranks, [row[metric] for row in availability if row['group'] == band],
+                    color=colour, marker=marker, label=band)
+        ax.set_ylim(-2, 102)
+        ax.legend(loc='best', fontsize='small')
+        fig.savefig(output / f'{filename}.pdf')
+        plt.close(fig)
+
+    fig, ax = axes('Edge-disjoint path rank', 'Extra propagation RTT (ms)')
+    for band, (colour, marker) in zip(BANDS, STYLES):
+        rows = [row for row in rtt if row['group'] == band]
+        ax.plot(ranks, [row['median_overhead_ms'] for row in rows], label=band, color=colour, marker=marker)
+        ax.plot(ranks, [row['p95_overhead_ms'] for row in rows], color=colour, marker=marker, linestyle='--')
+    handles, labels = ax.get_legend_handles_labels()
+    handles.extend([Line2D([], [], color='.25'), Line2D([], [], color='.25', ls='--')])
+    ax.legend(handles, [*labels, 'Median', 'P95'], loc='best', fontsize='small')
+    fig.savefig(output / 'rank_rtt_overhead.pdf')
+    plt.close(fig)
+    print(f'Plots and summaries at {output}')

@@ -1,9 +1,49 @@
 # MpORB multipath experiments
 
+## LEO path availability
+
+Build the release `mporbExperiments` library, then run from
+`simulations/pythonScripts/experimentPathAvailability`.
+
+```sh
+python3 runExperimentPathAvailability.py
+```
+
+The default run uses the Starlink first-shell model and the existing 100
+gateway locations. The 100 terminal sites represent approximate city centres
+across six regions. The fixed seed selects 100 unordered pairs in each
+great-circle distance band (under 1,000 km, 1,000–4,000 km, over 4,000 km),
+with at least one selected pair per site. The results include the exact
+site and pair lists and a separate summary of sampled North America–Europe pairs.
+
+The experiment runs for 6,000 s with 100 ms mobility updates and 15 s handover
+checks. It samples 300 pairs once per second, about 0.2 s after each integer
+second. The existing core solver finds up to ten link-disjoint routes in a
+minimum-total-delay set. Each sample records the path count, the ordinary
+shortest-path propagation RTT and each selected rank's propagation RTT.
+The terminal access links contribute to RTT and are excluded from the
+disjointness test. Terminals on the same satellite have one direct route.
+The study runs without traffic or forwarding route saves.
+
+Results go under `simulations/experiments/experimentPathAvailability/results/6000s`.
+`samples.csv.gz` holds the per-pair measurements and `attachments.csv` holds
+the exact attachment changes. Plots and summary CSVs go under
+`simulations/plots/experimentPathAvailability/6000s`. The availability plots
+use the sampled count for each second and deduct the union of the two
+endpoints' exact outage intervals. The RTT-budget plot counts the selected
+routes within 20 ms of the ordinary shortest path. Its count depends on the
+selected set of up to ten routes. The additional RTT plot shows median and P95
+overhead conditional on the rank being available. The availability CSV
+includes the four 25-minute blocks and the fraction of shared-satellite time.
+
+Use `--step plot` to regenerate the figures, `--step generate` to inspect
+the inputs, or `--duration 17` to exercise the first handover in a short run.
+
 ## MPOrb evaluation
 
-Run from `simulations/pythonScripts` after building the existing transport
-libraries and the release `mporbExperiments` library.
+Run from `simulations/pythonScripts` after building the release libraries.
+Rebuild `mptcp` and `leocc` for the uncoupled baselines. SaTCP uses the
+existing `satcp` library and its `leosatellites` and `os3` dependencies.
 
 ```sh
 python3 runEvaluation.py --cores 30
@@ -12,9 +52,10 @@ python3 runEvaluation.py --cores 30
 Use `--step generate` to prepare inputs, `--step plot` to replot completed
 runs, or `--dry-run` to list the matrix. For a small pilot, select a trial,
 controller and sweep value, such as
-`python3 runEvaluation.py --experiments 1 --values 60 --protocols Omega --trials 1 --cores 1`.
-Use `--variants inter`, `intra`, `deterministic` or `random` to select a configuration
-of Experiment 3 or 4. Experiment 4 can also use `--experiment4-handover off`
+`python3 runEvaluation.py --experiments 1 --variants static --values 60 --protocols Omega --trials 1 --cores 1`.
+Use `--variants static` or `dynamic` for Experiment 1, `inter` or `intra` for
+Experiment 3, and `deterministic` or `random` for Experiment 4.
+Experiment 4 can also use `--experiment4-handover off`
 for uninterrupted route changes or `--experiment4-handover both` for paired runs.
 
 ### Lettered mechanism microbenchmarks
@@ -28,18 +69,18 @@ for uninterrupted route changes or `--experiment4-handover both` for paired runs
 
 | Test | Sweep | Main measurements |
 | --- | --- | --- |
-| 1 | **Asymmetric load balancing.** A uses links 1/2, B and C use 2/3, and link 1 sweeps 20–100 Mb/s. | Connection goodput against max-min, per-rank throughput, fairness and utilisation. |
+| 1 | **Asymmetric load balancing.** A uses links 1/2, B and C use 2/3. The static variant fixes link 1 at one rate per run. The dynamic variant cycles link 1 through 20, 40, 60, 80 and 100 Mb/s as forwarding resumes after each handover. | Connection goodput against max-min, per-rank throughput, fairness and utilisation. Dynamic results also show the goodput time series. |
 | 2 | **Heterogeneous subflow counts.** A stays on link 1 and B/C each use K=1–5 links. | Per-connection goodput against feasible max-min and fairness relative to that allocation. |
 | 3 | **RTT heterogeneity.** Inter-connection uses A=(20,20), B=(R,R). Intra-connection uses A=B=(20,R), with the long ranks on the same link. R sweeps 20–200 ms. | Goodput ratio, aggregate goodput, per-rank throughput and measured RTT, and utilisation. |
 | 4 | **Dynamic bottleneck sharing.** Every 15 s, route changes rotate exclusive use of link 1 among three connections, or redraw routes for 3, 5, 10, 15 or 20 connections. | Traffic redistribution and fairness around each change, including convergence and per-link utilisation. |
 | 5 | **Shared access-link constraints.** A and B use both 100 Mb/s core links. A's two subflows share one 20–100 Mb/s sender access link. B's shared sender access link runs at 10 Gb/s. | A and B goodput against max-min, access and core utilisation, and whether B uses spare core capacity. |
 
-Each numbered benchmark compares MPOrb, OLIA, BALIA, uncoupled CUBIC and
-uncoupled OrbCC. The plots label the `Omega` controller MPOrb. Each benchmark
+Each numbered benchmark compares MPOrb, OLIA, BALIA, uncoupled OrbCC,
+uncoupled LeoCC and uncoupled SaTCP. The plots label the `Omega` controller MPOrb. Each benchmark
 uses one controller throughout each run and the same `defaultCwnd` scheduler
 for every controller. Starts are staggered within 1–2 s and matched across
 controllers along with routes and outages. The default is five trials per
-point and 300 s per run, for 1,175 runs including both routing sequences in
+point and 300 s per run, for 1,410 runs including both routing sequences in
 Experiment 4. The R=20 ms point serves as the equal-RTT control in each RTT
 configuration.
 
@@ -52,9 +93,18 @@ old paths can still deliver in-flight packets. This controlled model uses
 synchronised core outages and omits independent terminal attachment.
 A and B run with continuous links.
 
+LeoCC runs independently on each subflow and uses one source- and
+destination-bound `LeoccPingApp` per sending path. The probes start at 0 s
+and send 1-byte pings every 10 ms through `LeoccQueue`, as in the
+single-path suite. SaTCP runs independently on each subflow and reads the
+same scenario XML that disconnects and reconnects the bottlenecks. It uses
+the single-path defaults of 500 ms report lead time and a 1.3 s freeze.
+
 Core queues hold one BDP at the link rate and the mean configured base RTT of
-the run, using a common 1,200-byte MSS. Access links run at 10 Gb/s except
-for A's shared link in Experiment 5, which has a one-BDP DropTail queue.
+the run, using a common 1,200-byte MSS. Dynamic Experiment 1 keeps the link
+1 queue at one BDP of 100 Mb/s throughout the sweep to keep the packet limit
+fixed across handovers. Access links run at 10 Gb/s except for A's shared link
+in Experiment 5, which has a one-BDP queue with LeoCC probe priority in LeoCC runs.
 That access queue provides no PINT feedback. The experiment therefore checks
 whether the controller leaves core capacity unused when A is access-limited.
 
@@ -70,7 +120,11 @@ observed U and boost records to establish whether the underutilisation gate
 was reached after release.
 
 Experiments B and 1 use a per-connection max-min target of `(x+200)/3` Mb/s
-for link-1 capacity `x`. For Experiment 2, the feasible A, B and C reference is
+for link-1 capacity `x`. The dynamic variant measures 10–15 s in the first
+epoch and 5–10 s after reconnection in subsequent epochs. It groups those
+windows by link-1 capacity and averages repeated epochs within each trial.
+`bandwidth_epochs.csv` records the applied rates, event times and measurements.
+For Experiment 2, the feasible A, B and C reference is
 `(100/3,100/3,100/3)`, `(200/3,200/3,200/3)`, `(100,100,100)`,
 `(100,150,150)`, and `(100,200,200)` as K increases from 1 to 5.
 Experiment 5 targets `(x,200−x)` Mb/s. Allocation-normalised fairness divides
@@ -80,8 +134,9 @@ and figures show `1 − R_fair`. All-idle bins are excluded from fairness.
 
 Inputs, results, logs and figures use
 `evaluation/experimentX/<mode>/<duration>s/` beneath their respective
-simulation directories, with `clean` for A/B and `handover` for 1, 2 and 5.
-Experiments 3 and 4 include the variant in `<mode>`. The new matrix requires
+simulation directories, with `clean` for A/B and `handover` for 2 and 5.
+Experiments 1, 3 and 4 include the variant in `<mode>`. The two Experiment 1
+variants use `static-handover` and `dynamic-handover`. The new matrix requires
 fresh endpoint CSVs. Combined figures also have standalone PDF panels.
 
 ## Earlier two-path suite

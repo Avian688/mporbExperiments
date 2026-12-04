@@ -29,6 +29,7 @@ O = $(PROJECT_OUTPUT_DIR)/$(CONFIGNAME)/$(PROJECTRELATIVE_PATH)
 OBJS = \
     $O/evaluation/EvaluationRecorder.o \
     $O/evaluation/EvaluationRouteSteering.o \
+    $O/pathavailability/PathAvailabilityConfigurator.o \
     $O/visualizer/MpOrbLeoOsgVisualizer.o \
     $O/workload/WorkloadEndpoint.o \
     $O/workload/WorkloadMetrics.o \

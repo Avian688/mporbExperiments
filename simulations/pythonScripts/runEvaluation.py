@@ -9,18 +9,23 @@ import os
 import signal
 
 from evaluation import (
-    DURATION, MAIN, MECHANISMS, NED, PROTOCOLS, ROOT, SWEEPS, TRIALS, VARIANTS,
+    DURATION, LINK_RATES, MAIN, MECHANISMS, NED, PROTOCOLS, ROOT, SWEEPS, TRIALS, VARIANTS,
     base_config, case_name, config_lines, directory, generate, scenario,
 )
 from runExperiments import PROJECTS, SAMPLES_DIR, SIM_DIR, libraries, logged, parallel, tool
 
+CONTROLLER_PROJECTS = {'LeoCCUncoupled': ('leocc',), 'SaTCPUncoupled': ('os3', 'leosatellites', 'satcp')}
+
 
 def build_matrix(args, experiment, variant, handover):
     protocols = MECHANISMS.get(experiment, MAIN)
-    values = (3,) if variant == 'deterministic' else SWEEPS[experiment]
+    if variant == 'dynamic':
+        values = LINK_RATES[:1]
+    else:
+        values = (3,) if variant == 'deterministic' else SWEEPS[experiment]
     matrix = []
     for value in values:
-        if args.values and value not in args.values:
+        if args.values and value not in args.values and variant != 'dynamic':
             continue
         for trial in range(1, args.trials + 1):
             spec = scenario(experiment, value, trial, args.duration, variant=variant, handover=handover)
@@ -46,15 +51,17 @@ def selected_modes(args):
 
 
 def command(config, binaries):
-    ned = (SIM_DIR, SIM_DIR.parent / 'src', *(SAMPLES_DIR / p / 'src' for p in PROJECTS))
+    projects = (*PROJECTS, *CONTROLLER_PROJECTS.get(config['controller'], ()))
+    ned = (SIM_DIR, SIM_DIR.parent / 'src', *(SAMPLES_DIR / p / 'src' for p in projects))
     return [tool('opp_run'), '-u', 'Cmdenv', '-r', '0', '-m', '-f', 'evaluation.ini',
             '-c', config['config'], '-n', os.pathsep.join(map(str, ned)),
             '-x', 'mporbexperiments.visualizer;mporbexperiments.workload',
             *[argument for library in binaries for argument in ('-l', str(library))]]
 
 
-def library_inputs():
-    binaries = (*libraries(), SIM_DIR.parent / 'src/mporbExperiments')
+def library_inputs(controller):
+    extra = [SAMPLES_DIR / project / 'src' / project for project in CONTROLLER_PROJECTS.get(controller, ())]
+    binaries = (*libraries(), *extra, SIM_DIR.parent / 'src/mporbExperiments')
     signatures = {}
     for library in binaries:
         path = next((path for extension in ('.so', '.dylib')
@@ -74,7 +81,10 @@ def simulate(job):
     marker = output.with_suffix('.complete.json')
     digest = hashlib.sha256(json.dumps([spec, signatures, base_config(),
                                         config_lines(spec, spec['controller'])], sort_keys=True).encode())
-    for path in (NED, root / spec['scenario']):
+    input_paths = [NED, root / spec['scenario']]
+    if spec['controller'] == 'SaTCPUncoupled':
+        input_paths.append(NED.with_name('EvaluationSatcp.ned'))
+    for path in input_paths:
         digest.update(path.read_bytes())
     fingerprint = digest.hexdigest()
     if not rerun and output.is_file() and marker.is_file():
@@ -100,10 +110,10 @@ def main():
                         help='Select lettered mechanism tests or numbered main benchmarks (default: all)')
     parser.add_argument('--protocols', nargs='+', choices=tuple(PROTOCOLS))
     parser.add_argument('--variants', nargs='+', choices=tuple(v for variants in VARIANTS.values() for v in variants),
-                        help='Select only the named Experiment 3 or 4 configurations')
+                        help='Select named configurations of Experiments 1, 3 or 4')
     parser.add_argument('--experiment4-handover', choices=('on', 'off', 'both'), default='on',
                         help='Run Experiment 4 with outages, with clean route changes, or both (default: on)')
-    parser.add_argument('--values', nargs='+', type=int, help='Limit the sweep to these values')
+    parser.add_argument('--values', nargs='+', type=int, help='Limit sweep points (the dynamic schedule always uses all rates)')
     parser.add_argument('--trials', type=int, default=TRIALS)
     parser.add_argument('--cores', type=int, default=1)
     parser.add_argument('--duration', type=float, default=DURATION)
@@ -126,7 +136,8 @@ def main():
             parser.error('Use at least 65 s to plot subflow recovery')
     print(f'{sum(map(len, matrices.values()))} evaluation runs selected', flush=True)
     if args.step in ('all', 'simulate') and not args.dry_run:
-        binaries, signatures = library_inputs()
+        inputs = {controller: library_inputs(controller)
+                  for controller in dict.fromkeys(spec['controller'] for matrix in matrices.values() for spec in matrix)}
     for (experiment, variant, handover), matrix in matrices.items():
         if not matrix:
             continue
@@ -139,8 +150,8 @@ def main():
         if args.step != 'plot':
             generate(root, matrix)
         if args.step in ('all', 'simulate'):
-            parallel(simulate, [(root, spec, binaries, signatures, args.timeout, args.rerun) for spec in matrix],
-                     args.cores)
+            parallel(simulate, [(root, spec, *inputs[spec['controller']], args.timeout, args.rerun)
+                                for spec in matrix], args.cores)
         if args.step in ('all', 'plot'):
             from plotEvaluation import plot
             plot(root, matrix)

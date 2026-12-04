@@ -16,11 +16,12 @@ PROTOCOLS = {
     'Omega': (*ORIGINAL_PROTOCOLS['Omega'][:2], 'MPOrb', '#FF9500'),
     'Alpha': (*ORIGINAL_PROTOCOLS['Alpha'][:2], 'Alpha', '#0C5DA5'),
     'OrbUncoupled': (*ORIGINAL_PROTOCOLS['OrbUncoupled'][:2], 'OrbCC uncoupled', '#7E2F8E'),
-    'CubicUncoupled': (*ORIGINAL_PROTOCOLS['CubicUncoupled'][:2], 'CUBIC uncoupled', '#0C5DA5'),
+    'LeoCCUncoupled': ('MpTcp', 'MpTcpMetaCubic', 'LeoCC uncoupled', '#0C5DA5'),
+    'SaTCPUncoupled': ('EvaluationSatcp', 'MpTcpMetaCubic', 'SaTCP uncoupled', '#007C83'),
     'OLIA': ('MpTcp', 'MpTcpOlia', 'OLIA', '#00B945'),
     'BALIA': ('MpTcp', 'MpTcpBalia', 'BALIA', '#EB0909'),
 }
-MAIN = ('Omega', 'OLIA', 'BALIA', 'CubicUncoupled', 'OrbUncoupled')
+MAIN = ('Omega', 'OLIA', 'BALIA', 'OrbUncoupled', 'LeoCCUncoupled', 'SaTCPUncoupled')
 MECHANISMS = {'A': ('Delta', 'Omega'), 'B': ('OrbUncoupled', 'Alpha', 'Delta', 'Omega')}
 DURATION = 300
 TRIALS = 5
@@ -30,7 +31,7 @@ RTTS = tuple(range(20, 201, 20))
 LINK_RATES = (20, 40, 60, 80, 100)
 SWEEPS = {'A': (*LINK_RATES[:-1], 95), 'B': LINK_RATES, '1': LINK_RATES,
           '2': tuple(range(1, 6)), '3': RTTS, '4': (3, 5, 10, 15, 20), '5': LINK_RATES}
-VARIANTS = {'3': ('inter', 'intra'), '4': ('deterministic', 'random')}
+VARIANTS = {'1': ('static', 'dynamic'), '3': ('inter', 'intra'), '4': ('deterministic', 'random')}
 SWEEP_LABELS = {'A': 'Background load (Mbps)', 'B': 'Link 1 capacity (Mbps)', '1': 'Link 1 capacity (Mbps)',
                 '2': 'Subflows per connection (B and C)', '3': 'RTT (ms)',
                 '4': 'Competing connections', '5': 'Connection A access capacity (Mbps)'}
@@ -111,6 +112,9 @@ def scenario(experiment, value, trial, duration=DURATION, *, variant=None, hando
         if experiment == '4':
             previous = sharing_paths(variant, value, epoch, routes_rng, previous)
         events.append(dict(down=time, up=round(time + outage, 6), paths=previous))
+        if experiment == '1' and variant == 'dynamic':
+            capacity = LINK_RATES[(LINK_RATES.index(value) + epoch) % len(LINK_RATES)]
+            events[-1]['capacities'] = [capacity, 100, 100]
 
     return dict(experiment=experiment, variant=variant, handover=handover, value=value, trial=trial,
                 duration=duration, capacities=capacities, access_mbps=access_mbps,
@@ -142,7 +146,7 @@ def write_routes(path, spec):
         if spec['handover']:
             down = ET.SubElement(script, 'at', t=f'{event["down"]}s')
             up = ET.SubElement(script, 'at', t=f'{event["up"]}s')
-            for lane, rate in enumerate(spec['capacities']):
+            for lane, rate in enumerate(event.get('capacities', spec['capacities'])):
                 left, right = f'left[{lane}]', f'right[{lane}]'
                 for router in (left, right):
                     disconnect(down, router, 0)
@@ -195,25 +199,35 @@ def config_lines(spec, controller):
              f'output-scalar-file = "results/{name}.staged.sca"',
              f'*.scenarioManager.script = xmldoc("{spec["scenario"]}")',
              f'**.tcp.typename = "{tcp}"', f'**.tcp.tcpAlgorithmClass = "{algorithm}"']
+    leocc = controller == 'LeoCCUncoupled'
+    if leocc:
+        lines += ['**.tcp.subflowAlgorithmClass = "LeoccFlavour"', f'**.tcp.initialSsthresh = {4000 * MSS}']
+    if controller == 'SaTCPUncoupled':
+        lines += ['**.tcp.subflowAlgorithmClass = "SatcpFlavour"',
+                  f'**.tcp.scenario = xmldoc("{spec["scenario"]}")']
     shuffle = controller in ('Delta', 'Omega')
-    queue_type = 'MpOrbDeltaQueue' if shuffle else ('DropTailQueue' if tcp == 'MpTcp' else 'PintQueue')
+    drop_queue = 'LeoccQueue' if leocc else 'DropTailQueue'
+    queue_type = 'MpOrbDeltaQueue' if shuffle else ('PintQueue' if controller in ('Alpha', 'OrbUncoupled') else drop_queue)
     path_rtts = [rtt for connection in rtts[:spec['foreground']] for rtt in connection]
     reference_rtt = sum(path_rtts) / len(path_rtts)
-    for lane, capacity in enumerate(spec['capacities']):
+    queue_capacities = [max(LINK_RATES), 100, 100] if spec['variant'] == 'dynamic' else spec['capacities']
+    for lane, capacity in enumerate(queue_capacities):
         packets = math.ceil(capacity * 1000 * reference_rtt / (8 * MSS))
         for side in ('left', 'right'):
             queue = f'*.{side}[{lane}].ppp[0].queue'
-            lines += [f'{queue}.typename = "{queue_type if side == "left" else "DropTailQueue"}"',
+            lines += [f'{queue}.typename = "{queue_type if side == "left" else drop_queue}"',
                       f'{queue}.packetCapacity = {packets}']
             if shuffle and side == 'left':
                 lines += [f'{queue}.deltaShuffleFraction = 0.05', f'{queue}.deltaShuffleInterval = 0s']
     if experiment == '5':
         # Size the constrained access queue with the same one-BDP rule as the core.
         packets = math.ceil(spec['access_mbps'][0] * 1000 * reference_rtt / (8 * MSS))
-        lines += ['*.entry[0].ppp[0].queue.typename = "DropTailQueue"',
+        lines += [f'*.entry[0].ppp[0].queue.typename = "{drop_queue}"',
                   f'*.entry[0].ppp[0].queue.packetCapacity = {packets}']
-    lines += ['**.ppp[*].queue.typename = "DropTailQueue"', '**.ppp[*].queue.packetCapacity = 1000',
-              '*.client[*].numApps = 1', '*.server[*].numApps = 1']
+    lines += [f'**.ppp[*].queue.typename = "{drop_queue}"', '**.ppp[*].queue.packetCapacity = 1000']
+    if not leocc:
+        lines.append('*.client[*].numApps = 1')
+    lines.append('*.server[*].numApps = 1')
     for c, start in enumerate(spec['starts']):
         ranks = len(paths[c])
         client, server = f'*.client[{c}]', f'*.server[{c}]'
@@ -229,6 +243,14 @@ def config_lines(spec, controller):
                   f'{client}.tcp.**.numberOfSubflows = {ranks}', f'{server}.tcp.**.numberOfSubflows = {ranks}',
                   f'{source}.numberOfSubflows = {ranks}', f'{sink}.numberOfSubflows = {ranks}',
                   f'{client}.tcp.subflowRemoteAddresses = "{" ".join(f"server[{c}]%ppp{r}" for r in range(ranks))}"']
+        if leocc:
+            lines.append(f'{client}.numApps = {1 + ranks}')
+            for rank in range(ranks):
+                ping = f'{client}.app[{rank + 1}]'
+                lines += [f'{ping}.typename = "LeoccPingApp"', f'{ping}.startTime = 0s',
+                          f'{ping}.srcAddr = "client[{c}]%ppp{rank}"',
+                          f'{ping}.destAddr = "server[{c}]%ppp{rank}"',
+                          f'{ping}.sendInterval = 10ms', f'{ping}.packetSize = 1B']
     if rate := spec['background']:
         c = spec['foreground']
         source, sink = f'*.client[{c}].app[0]', f'*.server[{c}].app[0]'
