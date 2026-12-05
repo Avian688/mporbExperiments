@@ -10,6 +10,7 @@ from experiments import MSS, PROTOCOLS as ORIGINAL_PROTOCOLS, SIM_DIR, general, 
 
 ROOT = SIM_DIR / 'experiments' / 'evaluation'
 NED = SIM_DIR.parent / 'src' / 'evaluation' / 'EvaluationDumbbell.ned'
+PARETO_NED = NED.with_name('EvaluationPareto.ned')
 # Reuse the OrbCC figure palette across the numbered and mechanism plots.
 PROTOCOLS = {
     'Delta': (*ORIGINAL_PROTOCOLS['Delta'][:2], 'Delta', '#EB0909'),
@@ -20,9 +21,13 @@ PROTOCOLS = {
     'SaTCPUncoupled': ('EvaluationSatcp', 'MpTcpMetaCubic', 'SaTCP uncoupled', '#007C83'),
     'OLIA': ('MpTcp', 'MpTcpOlia', 'OLIA', '#00B945'),
     'BALIA': ('MpTcp', 'MpTcpBalia', 'BALIA', '#EB0909'),
+    'OmegaNonEdgeDisjoint': ('MpOrb', 'MpOrbOmegaNonEdgeDisjoint', 'MPOrb shared-link', '#AD6200'),
 }
 MAIN = ('Omega', 'OLIA', 'BALIA', 'OrbUncoupled', 'LeoCCUncoupled', 'SaTCPUncoupled')
 MECHANISMS = {'A': ('Delta', 'Omega'), 'B': ('OrbUncoupled', 'Alpha', 'Delta', 'Omega')}
+PARETO_PROTOCOLS = (*MAIN, 'Alpha', 'Delta', 'OmegaNonEdgeDisjoint')
+PARETO_JOIN = 30
+PARETO_ROUTES = 'pareto_routes.xml'
 DURATION = 300
 TRIALS = 5
 RELEASE = 60
@@ -30,7 +35,7 @@ HANDOVER_INTERVAL = 15
 RTTS = tuple(range(20, 201, 20))
 LINK_RATES = (20, 40, 60, 80, 100)
 SWEEPS = {'A': (*LINK_RATES[:-1], 95), 'B': LINK_RATES, '1': LINK_RATES,
-          '2': tuple(range(1, 6)), '3': RTTS, '4': (3, 5, 10, 15, 20), '5': LINK_RATES}
+          '2': tuple(range(1, 6)), '3': RTTS, '4': (3, 5, 10, 15, 20), '5': LINK_RATES, '6': (4,)}
 VARIANTS = {'1': ('static', 'dynamic'), '3': ('inter', 'intra'), '4': ('deterministic', 'random')}
 SWEEP_LABELS = {'A': 'Background load (Mbps)', 'B': 'Link 1 capacity (Mbps)', '1': 'Link 1 capacity (Mbps)',
                 '2': 'Subflows per connection (B and C)', '3': 'RTT (ms)',
@@ -38,6 +43,10 @@ SWEEP_LABELS = {'A': 'Background load (Mbps)', 'B': 'Link 1 capacity (Mbps)', '1
 ACCESS_MBPS = 10_000
 # The simulated UDP, IPv4 and PPP headers/trailer add 8, 20 and 7 bytes.
 UDP_WIRE_BYTES = MSS + 8 + 20 + 7
+
+
+def uses_handover(experiment):
+    return experiment not in MECHANISMS and experiment != '6'
 
 
 def directory(experiment, variant, handover, duration):
@@ -72,7 +81,7 @@ def scenario(experiment, value, trial, duration=DURATION, *, variant=None, hando
     routes_rng = random.Random(20_000 + trial)
     handover_rng = random.Random(30_000 + trial)
     if handover is None:
-        handover = experiment not in MECHANISMS
+        handover = uses_handover(experiment)
     access_mbps = []
     ideal = None
     if experiment == 'A':
@@ -92,6 +101,9 @@ def scenario(experiment, value, trial, duration=DURATION, *, variant=None, hando
         capacities, paths = [100, 100], [[0, 1], [0, 1]]
         access_mbps = [value, ACCESS_MBPS]
         ideal = [value, 200 - value]
+    elif experiment == '6':
+        capacities = [27, 36]
+        paths = [[0, 1] for _ in range(value)] + [[1, 0] for _ in range(value)]
     else:
         raise ValueError(f'Unknown experiment {experiment}')
 
@@ -116,11 +128,15 @@ def scenario(experiment, value, trial, duration=DURATION, *, variant=None, hando
             capacity = LINK_RATES[(LINK_RATES.index(value) + epoch) % len(LINK_RATES)]
             events[-1]['capacities'] = [capacity, 100, 100]
 
-    return dict(experiment=experiment, variant=variant, handover=handover, value=value, trial=trial,
+    spec = dict(experiment=experiment, variant=variant, handover=handover, value=value, trial=trial,
                 duration=duration, capacities=capacities, access_mbps=access_mbps,
                 paths=paths, rtts=rtts, starts=starts, events=events, foreground=foreground,
                 ideal=ideal, background=value if experiment == 'A' else 0,
                 release=RELEASE if experiment == 'A' else None)
+    if experiment == '6':
+        spec.update(join=PARETO_JOIN, bottleneck_routes=[[[0], [1]] for _ in range(value)] +
+                    [[[1], [0, 1]] for _ in range(value)])
+    return spec
 
 
 def connect(event, source, source_gate, destination, destination_gate, rate, delay):
@@ -164,6 +180,20 @@ def write_routes(path, spec):
     write_scenario(path, script)
 
 
+def write_pareto_routes(path, spec):
+    config = ET.Element('config')
+    ET.SubElement(config, 'interface', hosts='**', address='10.x.x.x', netmask='255.x.x.x')
+    ET.SubElement(config, 'autoroute', sourceHosts='left[*] right[*] blueXExit blueTExit redXExit redTExit server[*]',
+                  metric='delay')
+    for c, paths in enumerate(spec['paths']):
+        exits = ('blueXExit', 'blueTExit') if c < spec['value'] else ('redTExit', 'redXExit')
+        for lane, exit_router in zip(paths, exits):
+            ET.SubElement(config, 'route', hosts=f'client[{c}]', destination=f'server[{c}]>{exit_router}',
+                          netmask='/32', gateway=f'left[{lane}]>client[{c}]')
+    ET.indent(config)
+    ET.ElementTree(config).write(path, encoding='unicode')
+
+
 def base_config():
     # Reuse the existing OrbCC-aligned transport and scheduler parameters.
     excluded = ('network ', '*.numberOfConnections ', 'sim-time-limit ', '*.client[*].app',
@@ -183,13 +213,17 @@ def config_lines(spec, controller):
     tcp, algorithm, _, _ = PROTOCOLS[controller]
     name = spec['config']
     experiment = spec['experiment']
+    pareto = experiment == '6'
+    if controller == 'OmegaNonEdgeDisjoint' and not pareto:
+        raise ValueError('OmegaNonEdgeDisjoint is only available in Experiment 6')
     paths, rtts = spec['paths'], spec['rtts']
+    layout = [] if pareto else [f'*.routed = {"true" if experiment in ("4", "5") else "false"}',
+                               f'*.accessMbps = {json.dumps(spec["access_mbps"])}',
+                               f'*.rankSlots = {max(map(len, paths))}']
     lines = ['', f'[Config {name}]', 'seed-set = 1', f'sim-time-limit = {spec["duration"]:g}s',
              f'*.numConnections = {len(paths)}', f'*.bottlenecks = {len(spec["capacities"])}',
-             f'*.routed = {"true" if experiment in ("4", "5") else "false"}',
-             f'*.accessMbps = {json.dumps(spec["access_mbps"])}',
-             f'*.rankSlots = {max(map(len, paths))}', f'*.paths = {json.dumps(paths)}',
-             f'*.rttMs = {json.dumps(rtts)}', f'*.recorder.numConnections = {spec["foreground"]}',
+             *layout, f'*.paths = {json.dumps(paths)}', *([] if pareto else [f'*.rttMs = {json.dumps(rtts)}']),
+             f'*.recorder.numConnections = {spec["foreground"]}',
              '*.recorder.recordPathMetrics = true', '*.recorder.recordCoreLinks = true',
              f'*.recorder.recordAccessLinks = {"true" if experiment == "5" else "false"}',
              f'*.recorder.recordMechanismA = {"true" if experiment == "A" else "false"}',
@@ -199,13 +233,16 @@ def config_lines(spec, controller):
              f'output-scalar-file = "results/{name}.staged.sca"',
              f'*.scenarioManager.script = xmldoc("{spec["scenario"]}")',
              f'**.tcp.typename = "{tcp}"', f'**.tcp.tcpAlgorithmClass = "{algorithm}"']
+    if pareto:
+        lines += ['network = mporbexperiments.evaluation.EvaluationPareto',
+                  f'*.configurator.config = xmldoc("{PARETO_ROUTES}")']
     leocc = controller == 'LeoCCUncoupled'
     if leocc:
         lines += ['**.tcp.subflowAlgorithmClass = "LeoccFlavour"', f'**.tcp.initialSsthresh = {4000 * MSS}']
     if controller == 'SaTCPUncoupled':
         lines += ['**.tcp.subflowAlgorithmClass = "SatcpFlavour"',
                   f'**.tcp.scenario = xmldoc("{spec["scenario"]}")']
-    shuffle = controller in ('Delta', 'Omega')
+    shuffle = controller in ('Delta', 'Omega', 'OmegaNonEdgeDisjoint')
     drop_queue = 'LeoccQueue' if leocc else 'DropTailQueue'
     queue_type = 'MpOrbDeltaQueue' if shuffle else ('PintQueue' if controller in ('Alpha', 'OrbUncoupled') else drop_queue)
     path_rtts = [rtt for connection in rtts[:spec['foreground']] for rtt in connection]
@@ -243,11 +280,14 @@ def config_lines(spec, controller):
                   f'{client}.tcp.**.numberOfSubflows = {ranks}', f'{server}.tcp.**.numberOfSubflows = {ranks}',
                   f'{source}.numberOfSubflows = {ranks}', f'{sink}.numberOfSubflows = {ranks}',
                   f'{client}.tcp.subflowRemoteAddresses = "{" ".join(f"server[{c}]%ppp{r}" for r in range(ranks))}"']
+        if pareto and c >= spec['value']:
+            lines.append(f'{client}.tcp.conn-*.subflowStartTimes = "0s {spec["join"] - start:.6f}s"')
         if leocc:
             lines.append(f'{client}.numApps = {1 + ranks}')
             for rank in range(ranks):
                 ping = f'{client}.app[{rank + 1}]'
-                lines += [f'{ping}.typename = "LeoccPingApp"', f'{ping}.startTime = 0s',
+                ping_start = spec['join'] if pareto and c >= spec['value'] and rank == 1 else 0
+                lines += [f'{ping}.typename = "LeoccPingApp"', f'{ping}.startTime = {ping_start}s',
                           f'{ping}.srcAddr = "client[{c}]%ppp{rank}"',
                           f'{ping}.destAddr = "server[{c}]%ppp{rank}"',
                           f'{ping}.sendInterval = 10ms', f'{ping}.packetSize = 1B']
@@ -267,6 +307,8 @@ def generate(root, specs):
     (root / 'results').mkdir(exist_ok=True)
     lines = base_config()
     paths = set()
+    if specs[0]['experiment'] == '6':
+        write_pareto_routes(root / PARETO_ROUTES, specs[0])
     for spec in specs:
         relative = spec['scenario']
         if relative not in paths:

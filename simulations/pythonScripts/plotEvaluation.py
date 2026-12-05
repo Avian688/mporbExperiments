@@ -749,7 +749,7 @@ def load_report(root, spec):
             for role in DETERMINISTIC_ROLES:
                 field = f'settled_{role}_goodput_mbps'
                 summary[field] = finite_mean([row[field] for row in events])
-    return Report(spec, trace if number == 'A' else None, summary, connections, subflows, links,
+    return Report(spec, trace if number in ('A', '6') else None, summary, connections, subflows, links,
                   events, event_subflows, aligned)
 
 
@@ -817,6 +817,53 @@ def plot_dynamic_bandwidth(plt, output, root, specs):
                      {'a_mbps': changes, 'aggregate_mbps': changes})
 
 
+def plot_pareto(plt, output, reports):
+    metrics = {
+        'blue_goodput': 'Blue goodput (Mbps)',
+        'red_goodput': 'Red goodput (Mbps)',
+        'aggregate_goodput': 'Aggregate goodput (Mbps)',
+        'red_added_path': r'Red $X \to T$ TCP payload (Mbps)',
+        'link_x_utilisation': 'Link X utilisation (%)',
+        'link_t_utilisation': 'Link T utilisation (%)',
+    }
+    traces = defaultdict(list)
+    phases = []
+    join = reports[0].spec['join']
+    duration = reports[0].spec['duration']
+    edges = np.r_[np.arange(0, duration, 1), duration]
+    for report in reports:
+        spec, trace = report.spec, report.trace
+        blue_count = spec['value']
+        red_added = np.sum([trace.ranks[c, 2]['rx_mbps'] for c in range(blue_count, spec['foreground'])], axis=0)
+        values = np.column_stack([trace.apps[:, :blue_count].sum(axis=1), trace.apps[:, blue_count:].sum(axis=1),
+                                  trace.apps.sum(axis=1), red_added, 100 * trace.links / spec['capacities']])
+        traces[spec['controller']].append([window_average(trace, values, left, right)
+                                          for left, right in zip(edges[:-1], edges[1:])])
+        for phase, left, right in (('before', 10, join), ('after', join + 5, duration - 1)):
+            row = dict(config=spec['config'], controller=spec['controller'], trial=spec['trial'],
+                       phase=phase, start_s=left, end_s=right)
+            row.update(zip(metrics, window_average(trace, values, left, right)))
+            phases.append(row)
+    write_csv(output / 'pareto_phases.csv', phases)
+    for controller in traces:
+        traces[controller] = finite_mean(traces[controller])
+    line_styles = {'Alpha': '-.', 'Delta': ':', 'OmegaNonEdgeDisjoint': '--'}
+    for index, (filename, ylabel) in enumerate(metrics.items()):
+        fig, ax = plt.subplots(figsize=(6, 3.1), layout='constrained')
+        for controller, averages in traces.items():
+            _, _, label, colour = PROTOCOLS[controller]
+            ax.stairs(averages[:, index], edges, baseline=None, color=colour,
+                      linestyle=line_styles.get(controller, '-'), label=label)
+        ax.axvline(join, color='0.4', linestyle=':', linewidth=.8, label='Red adds second path')
+        if filename == 'aggregate_goodput':
+            ax.axhline(sum(reports[0].spec['capacities']), color='0.4', linestyle='--', linewidth=.8,
+                       label='Core capacity bound')
+        ax.set(xlabel='Time (s)', ylabel=ylabel, xlim=(0, duration), ylim=(0, None))
+        ax.grid(alpha=.2)
+        top_legend(ax)
+        save_pdf(plt, fig, output / filename)
+
+
 def plot(root, specs):
     import matplotlib
     matplotlib.use('Agg')
@@ -839,6 +886,10 @@ def plot(root, specs):
     for table in ('connections', 'subflows', 'links', 'events', 'event_subflows'):
         write_csv(output / f'{table}.csv', tagged_rows(reports, table))
     with plot_style(aggregate=True):
+        if number == '6':
+            plot_pareto(plt, output, reports)
+            print(f'Plots and summaries: {output}', flush=True)
+            return
         sweep_plot(plt, output, number, groups, specs)
         if number == 'B':
             fairness_goodput_plots(plt, output, groups)

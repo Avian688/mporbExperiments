@@ -84,14 +84,38 @@ for uninterrupted route changes or `--experiment4-handover both` for paired runs
 | 4 | **Dynamic bottleneck sharing.** Every 15 s, route changes rotate exclusive use of link 1 among three connections, or redraw routes for 3, 5, 10, 15 or 20 connections. | Traffic redistribution and fairness around each change, including convergence and per-link utilisation. |
 | 5 | **Shared access-link constraints.** A and B use both 100 Mb/s core links. A's two subflows share one 20–100 Mb/s sender access link. B's shared sender access link runs at 10 Gb/s. | A and B goodput against max-min, access and core utilisation, and whether B uses spare core capacity. |
 
-Each numbered benchmark compares MPOrb, OLIA, BALIA, uncoupled OrbCC,
+Experiments 1–5 compare MPOrb, OLIA, BALIA, uncoupled OrbCC,
 uncoupled LeoCC and uncoupled SaTCP. The plots label the `Omega` controller MPOrb. Each benchmark
 uses one controller throughout each run and the same `defaultCwnd` scheduler
 for every controller. Starts are staggered within 1–2 s and matched across
 controllers along with routes and outages. The default is five trials per
-point and 300 s per run, for 1,410 runs including both routing sequences in
-Experiment 4. The R=20 ms point serves as the equal-RTT control in each RTT
-configuration.
+point and 300 s per run. Experiments A, B and 1–5 account for 1,410 runs,
+including both routing sequences in Experiment 4. The R=20 ms point serves
+as the equal-RTT control in each RTT configuration.
+
+### Experiment 6 — Shared-bottleneck Pareto benchmark
+
+This is the compact OLIA Scenario B from the old `mptcpExperiments` suite.
+Four Blue connections use separate subflows on X (27 Mb/s) and T (36 Mb/s).
+Four Red connections start on T and add a subflow through X followed by T at
+30 s. The added Red subflows consume capacity on both serial links while
+their original subflows still use T. The base RTT is 50 ms on every path.
+The links stay up throughout the run to isolate the effect of adding the
+subflow. All runs use `defaultCwnd` and matched staggered connection starts.
+
+Experiment 6 runs the six main controllers, Alpha, Delta and
+`OmegaNonEdgeDisjoint`. The shared-link variant is exclusive to this
+benchmark. Five trials give 45 runs at the suite default of 300 s.
+Outputs include Blue, Red and aggregate goodput, Red's added-path payload
+rate, utilisation on X and T, and `pareto_phases.csv` for before/after
+comparisons. The 63 Mb/s reference is the sum of the two capacities and
+serves as a wire-rate ceiling for aggregate application goodput.
+
+```sh
+python3 runEvaluation.py --experiments 6 --cores 25
+```
+
+### Evaluation settings and analysis
 
 In Experiments 1–5, both directions of all core bottlenecks disconnect
 every 15 s for 45–120 ms, using the outage range in OrbCC's responsiveness
