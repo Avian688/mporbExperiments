@@ -11,6 +11,7 @@ from runExperimentPathAvailability import BANDS, write_csv
 
 
 RTT_BUDGET_MS = 20
+COMPLETE_PATH_COUNT = 10
 STATES = {'offline': 0, 'unreachable': 1, 'direct': 2, 'core': 3}
 STYLES = (('#176498', 'o'), ('#008060', 's'), ('#BA581F', '^'))
 
@@ -97,6 +98,17 @@ def connected_seconds(duration, first_outages, second_outages):
     return np.clip(result, 0, 1)
 
 
+def summarize_complete_rtt(counts, overhead):
+    # Filter pair-seconds once so every rank uses the same observations.
+    cohort = overhead[counts >= COMPLETE_PATH_COUNT, :COMPLETE_PATH_COUNT]
+    if len(cohort):
+        median, p95 = np.percentile(cohort, [50, 95], axis=0)
+    else:
+        median, p95 = np.full((2, COMPLETE_PATH_COUNT), np.nan)
+    return [dict(rank=rank, samples=len(cohort), median_overhead_ms=middle, p95_overhead_ms=tail)
+            for rank, (middle, tail) in enumerate(zip(median, p95), 1)]
+
+
 def study_summary(root, output):
     study = json.loads((root / 'study.json').read_text(encoding='utf-8'))
     with (root / 'pairs.csv').open(encoding='utf-8', newline='') as source:
@@ -146,7 +158,10 @@ def study_summary(root, output):
             rtt_rows.append(dict(group=label, rank=rank, samples=values.size,
                                  median_overhead_ms=median, p95_overhead_ms=p95))
     write_csv(output / 'rank_rtt.csv', rtt_rows)
-    return ranks, [row for row in availability if row['start_s'] == 0 and row['end_s'] == duration], rtt_rows
+    complete_rtt = summarize_complete_rtt(counts, overhead)
+    write_csv(output / 'rank_rtt_all_10_paths.csv', complete_rtt)
+    full_availability = [row for row in availability if row['start_s'] == 0 and row['end_s'] == duration]
+    return ranks, full_availability, rtt_rows, complete_rtt
 
 
 def plot(root, output):
@@ -156,11 +171,11 @@ def plot(root, output):
     from matplotlib.lines import Line2D
 
     output.mkdir(parents=True, exist_ok=True)
-    ranks, availability, rtt = study_summary(root, output)
+    ranks, availability, rtt, complete_rtt = study_summary(root, output)
 
-    def axes(xlabel, ylabel):
+    def axes(xlabel, ylabel, ticks=ranks):
         figure, axis = plt.subplots(figsize=(5.2, 3.15), layout='constrained')
-        axis.set(xlabel=xlabel, ylabel=ylabel, xticks=ranks, xlim=(.8, ranks[-1] + .2))
+        axis.set(xlabel=xlabel, ylabel=ylabel, xticks=ticks, xlim=(.8, ticks[-1] + .2))
         axis.grid(axis='y', alpha=.24)
         axis.spines[['top', 'right']].set_visible(False)
         return figure, axis
@@ -188,5 +203,19 @@ def plot(root, output):
     handles.extend([Line2D([], [], color='.25'), Line2D([], [], color='.25', ls='--')])
     ax.legend(handles, [*labels, 'Median', 'P95'], loc='best', fontsize='small')
     fig.savefig(output / 'rank_rtt_overhead.pdf')
+    plt.close(fig)
+
+    complete_ranks = [row['rank'] for row in complete_rtt]
+    fig, ax = axes('Edge-disjoint path rank', 'Extra propagation RTT (ms)', complete_ranks)
+    if complete_rtt[0]['samples']:
+        ax.plot(complete_ranks, [row['median_overhead_ms'] for row in complete_rtt],
+                color=STYLES[0][0], marker='o', label='Median')
+        ax.plot(complete_ranks, [row['p95_overhead_ms'] for row in complete_rtt],
+                color=STYLES[2][0], marker='^', linestyle='--', label='P95')
+        ax.legend(loc='best', fontsize='small')
+    else:
+        ax.text(.5, .5, 'No pair-seconds with all 10 paths', transform=ax.transAxes, ha='center')
+    ax.set_ylim(bottom=0)
+    fig.savefig(output / 'rank_rtt_overhead_all_10_paths.pdf')
     plt.close(fig)
     print(f'Plots and summaries at {output}')
