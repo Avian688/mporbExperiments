@@ -39,6 +39,12 @@ observations. One plot shows the available samples for each rank and another
 uses only the pair-seconds with all ten paths. The availability CSV also
 includes the four 25-minute blocks and the shared-satellite fraction.
 
+The `regional/` plots and `regional_availability.csv` use the full saved
+run and group pairs by both terminal locations. The Americas combine North
+and Latin America, and Asia–Pacific combines East Asia and Pacific with West
+and South Asia. There is one plot per sampled within-region or cross-region
+group. Each plot shows both availability curves and its pair count.
+
 Use `--step plot` to regenerate the figures, `--step generate` to inspect
 the inputs, or `--duration 17` to exercise the first handover in a short run.
 

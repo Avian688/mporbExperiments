@@ -4,6 +4,7 @@ import csv
 import gzip
 import json
 import math
+import re
 
 import numpy as np
 
@@ -14,6 +15,14 @@ RTT_BUDGET_MS = 20
 COMPLETE_PATH_COUNT = 10
 STATES = {'offline': 0, 'unreachable': 1, 'direct': 2, 'core': 3}
 STYLES = (('#176498', 'o'), ('#008060', 's'), ('#BA581F', '^'))
+REGION_BY_SITE_REGION = {
+    'North America': 'Americas',
+    'Latin America': 'Americas',
+    'Europe': 'Europe',
+    'East Asia and Pacific': 'Asia–Pacific',
+    'West and South Asia': 'Asia–Pacific',
+    'Africa': 'Africa',
+}
 
 
 def load_samples(root, study):
@@ -132,6 +141,20 @@ def summarize_complete_rtt(counts, overhead):
             for rank, (middle, tail) in enumerate(zip(median, p95), 1)]
 
 
+def regional_groups(root, site_count, sources, destinations):
+    with (root / 'sites.csv').open(encoding='utf-8', newline='') as source:
+        sites = list(csv.DictReader(source))
+    if sorted(int(site['site_id']) for site in sites) != list(range(site_count)):
+        raise ValueError('Site list does not match the path availability run')
+    regions = {int(site['site_id']): REGION_BY_SITE_REGION[site['region']] for site in sites}
+    pair_regions = [tuple(sorted((regions[first], regions[second]))) for first, second in zip(sources, destinations)]
+    groups = {}
+    for first, second in sorted(set(pair_regions)):
+        label = f'Within {first}' if first == second else f'{first} ↔ {second}'
+        groups[label] = np.array([pair == (first, second) for pair in pair_regions])
+    return groups
+
+
 def study_summary(root, output):
     study = json.loads((root / 'study.json').read_text(encoding='utf-8'))
     with (root / 'pairs.csv').open(encoding='utf-8', newline='') as source:
@@ -157,28 +180,35 @@ def study_summary(root, output):
     bands = {band: np.array([row['band'] == band for row in pairs]) for band in BANDS}
     atlantic = np.array([row['atlantic'] == '1' for row in pairs])
     groups = {'All sampled': np.ones(len(pairs), dtype=bool), **bands, 'North America–Europe': atlantic}
+    regions = regional_groups(root, study['site_count'], sources, destinations)
 
     periods = [(0, duration)]
     if duration > 1500:
         periods.extend((start, min(duration, start + 1500)) for start in range(0, duration, 1500))
     availability = []
+    regional_availability = []
     for start, end in periods:
-        for label, mask in groups.items():
+        period_groups = groups | regions if (start, end) == (0, duration) else groups
+        for label, mask in period_groups.items():
             if not mask.any():
                 continue
             connected_time = connected[start:end, mask]
             n = connected_time.size  # All pair-seconds, including unavailable time.
             attachment_pct = 100 * connected_time.sum() / n
             direct_pct = 100 * direct[start:end, mask].sum() / n
+            group_counts = available_counts[start:end, mask]
+            group_qualified = qualified[start:end, mask]
+            rows = regional_availability if label in regions else availability
             for rank in ranks:
-                available = (available_counts[start:end, mask] >= rank).sum()
-                budget = (qualified[start:end, mask] >= rank).sum()
-                availability.append(dict(group=label, start_s=start, end_s=end, k=rank, pairs=int(mask.sum()),
-                                         pair_seconds=n, attachment_available_pct=attachment_pct,
-                                         direct_same_satellite_pct=direct_pct,
-                                         path_available_pct=100 * available / n,
-                                         within_rtt_budget_pct=100 * budget / n))
+                available = (group_counts >= rank).sum()
+                budget = (group_qualified >= rank).sum()
+                rows.append(dict(group=label, start_s=start, end_s=end, k=rank, pairs=int(mask.sum()),
+                                 pair_seconds=n, attachment_available_pct=attachment_pct,
+                                 direct_same_satellite_pct=direct_pct,
+                                 path_available_pct=100 * available / n,
+                                 within_rtt_budget_pct=100 * budget / n))
     write_csv(output / 'availability.csv', availability)
+    write_csv(output / 'regional_availability.csv', regional_availability)
 
     rtt_rows = []
     for label, mask in groups.items():
@@ -194,7 +224,7 @@ def study_summary(root, output):
     complete_rtt = summarize_complete_rtt(counts, overhead)
     write_csv(output / 'rank_rtt_all_10_paths.csv', complete_rtt)
     full_availability = [row for row in availability if row['start_s'] == 0 and row['end_s'] == duration]
-    return ranks, full_availability, rtt_rows, complete_rtt
+    return ranks, full_availability, rtt_rows, complete_rtt, regional_availability
 
 
 def plot(root, output):
@@ -204,7 +234,7 @@ def plot(root, output):
     from matplotlib.lines import Line2D
 
     output.mkdir(parents=True, exist_ok=True)
-    ranks, availability, rtt, complete_rtt = study_summary(root, output)
+    ranks, availability, rtt, complete_rtt, regional_availability = study_summary(root, output)
 
     def axes(xlabel, ylabel, ticks=ranks):
         figure, axis = plt.subplots(figsize=(5.2, 3.15), layout='constrained')
@@ -225,6 +255,21 @@ def plot(root, output):
         ax.set_ylim(-2, 102)
         ax.legend(loc='best', fontsize='small')
         fig.savefig(output / f'{filename}.pdf')
+        plt.close(fig)
+
+    regional_output = output / 'regional'
+    regional_output.mkdir(exist_ok=True)
+    for group in dict.fromkeys(row['group'] for row in regional_availability):
+        rows = [row for row in regional_availability if row['group'] == group]
+        fig, ax = axes(r'Required paths ($K$)', r'Pair-seconds with at least $K$ paths (%)')
+        ax.plot(ranks, [row['path_available_pct'] for row in rows],
+                color=STYLES[0][0], marker='o', label='All saved paths')
+        ax.plot(ranks, [row['within_rtt_budget_pct'] for row in rows],
+                color=STYLES[2][0], marker='^', linestyle='--', label='Within 20 ms of shortest')
+        ax.set(title=f"{group} ({rows[0]['pairs']} pairs)", ylim=(-2, 102))
+        ax.legend(loc='best', fontsize='small')
+        filename = re.sub(r'[^a-z0-9]+', '_', group.lower())
+        fig.savefig(regional_output / f'{filename}.pdf')
         plt.close(fig)
 
     fig, ax = axes('Edge-disjoint path rank', 'Extra propagation RTT (ms)')
