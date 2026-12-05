@@ -21,6 +21,7 @@ def load_samples(root, study):
     counts = np.zeros((duration, pairs), dtype=np.uint8)
     states = np.zeros_like(counts)
     overhead = np.full((duration, pairs, k), np.nan, dtype=np.float32)
+    sample_times = np.empty(duration)
     expected = ['time_s', 'pair_id', 'state', 'path_count', 'shortest_rtt_ms',
                 *(f'rank{rank}_rtt_ms' for rank in range(1, k + 1))]
     with gzip.open(root / 'samples.csv.gz', 'rt', encoding='utf-8', newline='') as source:
@@ -30,9 +31,14 @@ def load_samples(root, study):
         rows = 0
         for row in reader:
             second, pair_id = divmod(rows, pairs)
-            if (second >= duration or len(row) != len(expected) or int(row[1]) != pair_id or
-                    abs(float(row[0]) - (second + study['sample_offset_s'])) > 1e-5):
+            if second >= duration or len(row) != len(expected) or int(row[1]) != pair_id:
                 raise ValueError(f'Missing or out-of-order path sample at second {second}, pair {pair_id}')
+            time = float(row[0])
+            if (not math.isfinite(time) or abs(time - (second + study['sample_offset_s'])) > 1e-5 or
+                    (pair_id and time != sample_times[second])):
+                raise ValueError(f'Missing or out-of-order path sample at second {second}, pair {pair_id}')
+            if pair_id == 0:
+                sample_times[second] = time
             count = int(row[3])
             state = STATES[row[2]]
             if (not 0 <= count <= k or bool(count) != (state >= STATES['direct']) or
@@ -53,7 +59,7 @@ def load_samples(root, study):
             rows += 1
         if rows != duration * pairs:
             raise ValueError(f'Incomplete run. Expected {duration * pairs:,} path samples, read {rows:,}')
-    return counts, states, overhead
+    return counts, states, overhead, sample_times
 
 
 def terminal_outages(root, duration, site_count):
@@ -98,6 +104,23 @@ def connected_seconds(duration, first_outages, second_outages):
     return np.clip(result, 0, 1)
 
 
+def handover_sample_mask(sample_times, states, outages, sources, destinations, duration, sample_interval):
+    """Find offline observations followed by a saved check after a brief outage."""
+    brief = np.zeros((len(sample_times), len(outages)), dtype=bool)
+    other = np.zeros_like(brief)
+    for site, site_outages in enumerate(outages):
+        for start, end in site_outages:
+            first, stop = sample_times.searchsorted([start, end])
+            # Initial and unfinished outages have no observed break-and-reconnect cycle.
+            during = brief if 0 < start < end < duration and end - start <= sample_interval else other
+            during[first:stop, site] = True
+
+    # Both endpoints must be attached at the following check. Longer coverage gaps stay offline.
+    return ((states[:-1] == STATES['offline']) & (states[1:] != STATES['offline']) &
+            (brief[:-1, sources] | brief[:-1, destinations]) &
+            ~(other[:-1, sources] | other[:-1, destinations]))
+
+
 def summarize_complete_rtt(counts, overhead):
     # Filter pair-seconds once so every rank uses the same observations.
     cohort = overhead[counts >= COMPLETE_PATH_COUNT, :COMPLETE_PATH_COUNT]
@@ -117,11 +140,20 @@ def study_summary(root, output):
         raise ValueError('Pair list does not match the path samples')
     duration = study['duration_s']
     ranks = np.arange(1, study['k'] + 1)
-    counts, states, overhead = load_samples(root, study)
-    qualified = (overhead <= RTT_BUDGET_MS).sum(axis=-1)
+    counts, states, overhead, sample_times = load_samples(root, study)
     outages = terminal_outages(root, duration, study['site_count'])
-    weights = np.column_stack([connected_seconds(duration, outages[int(row['source'])], outages[int(row['destination'])])
-                               for row in pairs])
+    sources, destinations = (np.array([int(row[key]) for row in pairs]) for key in ('source', 'destination'))
+    connected = np.column_stack([connected_seconds(duration, outages[first], outages[second])
+                                 for first, second in zip(sources, destinations)])
+    replacements = handover_sample_mask(sample_times, states, outages, sources, destinations, duration,
+                                        study['sample_interval_s'])
+    seconds, pair_ids = replacements.nonzero()
+    available_counts = counts.copy()
+    available_counts[seconds, pair_ids] = counts[seconds + 1, pair_ids]
+    qualified = (overhead <= RTT_BUDGET_MS).sum(axis=-1)
+    qualified[seconds, pair_ids] = qualified[seconds + 1, pair_ids]
+    direct = states == STATES['direct']
+    direct[seconds, pair_ids] = direct[seconds + 1, pair_ids]
     bands = {band: np.array([row['band'] == band for row in pairs]) for band in BANDS}
     atlantic = np.array([row['atlantic'] == '1' for row in pairs])
     groups = {'All sampled': np.ones(len(pairs), dtype=bool), **bands, 'North America–Europe': atlantic}
@@ -134,15 +166,16 @@ def study_summary(root, output):
         for label, mask in groups.items():
             if not mask.any():
                 continue
-            time = weights[start:end, mask]
-            n = time.size  # All pair-seconds, including unavailable time.
-            direct = (time * (states[start:end, mask] == STATES['direct'])).sum()
+            connected_time = connected[start:end, mask]
+            n = connected_time.size  # All pair-seconds, including unavailable time.
+            attachment_pct = 100 * connected_time.sum() / n
+            direct_pct = 100 * direct[start:end, mask].sum() / n
             for rank in ranks:
-                available = (time * (counts[start:end, mask] >= rank)).sum()
-                budget = (time * (qualified[start:end, mask] >= rank)).sum()
+                available = (available_counts[start:end, mask] >= rank).sum()
+                budget = (qualified[start:end, mask] >= rank).sum()
                 availability.append(dict(group=label, start_s=start, end_s=end, k=rank, pairs=int(mask.sum()),
-                                         pair_seconds=n, attachment_available_pct=100 * time.sum() / n,
-                                         direct_same_satellite_pct=100 * direct / n,
+                                         pair_seconds=n, attachment_available_pct=attachment_pct,
+                                         direct_same_satellite_pct=direct_pct,
                                          path_available_pct=100 * available / n,
                                          within_rtt_budget_pct=100 * budget / n))
     write_csv(output / 'availability.csv', availability)
@@ -181,9 +214,9 @@ def plot(root, output):
         return figure, axis
 
     for metric, filename, label in (
-        ('path_available_pct', 'path_availability', r'Pair-time with at least $K$ paths (%)'),
+        ('path_available_pct', 'path_availability', r'Pair-seconds with at least $K$ paths (%)'),
         ('within_rtt_budget_pct', 'path_availability_within_20ms',
-         'Pair-time with at least $K$ paths\nwithin 20 ms of shortest (%)'),
+         'Pair-seconds with at least $K$ paths\nwithin 20 ms of shortest (%)'),
     ):
         fig, ax = axes(r'Required paths ($K$)', label)
         for band, (colour, marker) in zip(BANDS, STYLES):

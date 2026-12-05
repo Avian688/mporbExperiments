@@ -28,13 +28,16 @@ The study runs without traffic or forwarding route saves.
 Results go under `simulations/experiments/experimentPathAvailability/results/6000s`.
 `samples.csv.gz` holds the per-pair measurements and `attachments.csv` holds
 the exact attachment changes. Plots and summary CSVs go under
-`simulations/plots/experimentPathAvailability/6000s`. The availability plots
-use the sampled count for each second and deduct the union of the two
-endpoints' exact outage intervals. The RTT-budget plot counts the selected
-routes within 20 ms of the ordinary shortest path. Its count depends on the
-selected set of up to ten routes. The additional RTT plot shows median and P95
-overhead conditional on the rank being available. The availability CSV
-includes the four 25-minute blocks and the fraction of shared-satellite time.
+`simulations/plots/experimentPathAvailability/6000s`. Path availability is
+the fraction of sampled pair-seconds with at least K paths. If a check falls
+inside a recorded break of at most one sampling interval, the plotter uses
+the same pair's next saved check when both endpoints are attached. The
+attachment-availability column still measures the exact connected time of
+both endpoints. The RTT-budget plot counts selected routes within 20 ms of
+the ordinary shortest path. The RTT overhead percentiles use the original
+observations. One plot shows the available samples for each rank and another
+uses only the pair-seconds with all ten paths. The availability CSV also
+includes the four 25-minute blocks and the shared-satellite fraction.
 
 Use `--step plot` to regenerate the figures, `--step generate` to inspect
 the inputs, or `--duration 17` to exercise the first handover in a short run.
