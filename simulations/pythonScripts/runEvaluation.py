@@ -55,7 +55,7 @@ def command(config, binaries):
     ned = (SIM_DIR, SIM_DIR.parent / 'src', *(SAMPLES_DIR / p / 'src' for p in projects))
     return [tool('opp_run'), '-u', 'Cmdenv', '-r', '0', '-m', '-f', 'evaluation.ini',
             '-c', config['config'], '-n', os.pathsep.join(map(str, ned)),
-            '-x', 'mporbexperiments.visualizer;mporbexperiments.workload',
+            '-x', 'mporbexperiments.visualizer;mporbexperiments.workload;mporbexperiments.pathavailability',
             *[argument for library in binaries for argument in ('-l', str(library))]]
 
 
