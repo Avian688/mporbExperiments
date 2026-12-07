@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include "../workload/WorkloadObserver.h"
+
+#include <algorithm>
+#include <fstream>
+#include <unordered_map>
+#include <vector>
+
+#include "inet/common/InitStages.h"
+#include "inet/common/Simsignals.h"
+#include "inet/common/packet/Packet.h"
+#include "../../../mptcp/src/transportlayer/tcp/SubflowConnection.h"
+
+namespace mporbexperiments {
+
+using namespace omnetpp;
+
+class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public WorkloadObserver
+{
+    struct Flow {
+        int pair;
+        int64_t offered;
+        simtime_t arrival;
+        int64_t delivered = 0;
+        simtime_t established = -1;
+        simtime_t completion = -1;
+        simtime_t failure = -1;
+    };
+
+    using Bins = std::vector<uint64_t>;
+    std::unordered_map<int, Flow> flows;
+    std::vector<Bins> pairBytes, linkBytes;
+    std::vector<std::vector<Bins>> rankBytes;
+    simtime_t duration;
+    size_t seconds = 0;
+    int portBase = 0, portStride = 0;
+    simsignal_t payloadSignal;
+
+    int numInitStages() const override { return inet::NUM_INIT_STAGES; }
+
+    void initialize(int stage) override
+    {
+        if (stage == inet::INITSTAGE_LAST) {
+            auto *network = getParentModule();
+            for (size_t pair = 0; pair < pairBytes.size(); ++pair)
+                network->getSubmodule("server", pair)->getSubmodule("tcp")->subscribe(payloadSignal, this);
+            for (size_t link = 0; link < linkBytes.size(); ++link)
+                network->getSubmodule("left", link)->getSubmodule("ppp", 0)->getSubmodule("ppp")
+                        ->subscribe(inet::packetSentToLowerSignal, this);
+        }
+        if (stage != inet::INITSTAGE_LOCAL)
+            return;
+        duration = SimTime::parse(getEnvir()->getConfig()->getConfigValue("sim-time-limit"));
+        const auto wholeSeconds = duration.inUnit(SIMTIME_S);
+        seconds = wholeSeconds + (duration > SimTime(wholeSeconds, SIMTIME_S));
+        portBase = par("portBase");
+        portStride = par("portStride");
+        auto *network = getParentModule();
+        const int pairs = network->par("numConnections");
+        const int links = network->par("bottlenecks");
+        const auto *paths = check_and_cast<const cValueArray *>(network->par("paths").objectValue());
+        pairBytes.assign(pairs, Bins(seconds));
+        linkBytes.assign(links, Bins(seconds));
+        rankBytes.resize(pairs);
+        payloadSignal = registerSignal("tcpRcvPayloadBytes");
+        for (int pair = 0; pair < pairs; ++pair) {
+            const auto *ranks = check_and_cast<const cValueArray *>(paths->get(pair).objectValue());
+            rankBytes[pair].assign(ranks->size(), Bins(seconds));
+        }
+    }
+
+    void registerFlow(int id, int64_t bytes, simtime_t arrival, int sender, int receiver, int, int) override
+    {
+        if (sender != receiver || receiver < 0 || receiver >= static_cast<int>(pairBytes.size()) ||
+                !flows.emplace(id, Flow{receiver, bytes, arrival}).second)
+            throw cRuntimeError("Invalid or repeated evaluation workload transfer %d", id);
+    }
+
+    void connectionEstablished(int id) override { flows.at(id).established = simTime(); }
+
+    void receiveBytes(int id, int64_t bytes) override
+    {
+        auto& flow = flows.at(id);
+        flow.delivered += bytes;
+        if (flow.delivered == flow.offered)
+            flow.completion = simTime();
+        const auto bin = simTime().inUnit(SIMTIME_S);
+        if (bin < seconds)
+            pairBytes[flow.pair][bin] += bytes;
+    }
+
+    void socketFailed(int id) override
+    {
+        auto& flow = flows.at(id);
+        if (flow.failure < SIMTIME_ZERO)
+            flow.failure = simTime();
+    }
+
+    using cListener::receiveSignal;
+
+    void receiveSignal(cComponent *source, simsignal_t signal, cObject *value, cObject *) override
+    {
+        const auto bin = simTime().inUnit(SIMTIME_S);
+        if (signal == inet::packetSentToLowerSignal && bin < seconds) {
+            const auto *router = source->getParentModule()->getParentModule();
+            linkBytes[router->getIndex()][bin] += check_and_cast<const inet::Packet *>(value)->getByteLength();
+        }
+    }
+
+    void receiveSignal(cComponent *source, simsignal_t signal, intval_t bytes, cObject *) override
+    {
+        const auto bin = simTime().inUnit(SIMTIME_S);
+        if (signal != payloadSignal || bytes <= 0 || bin >= seconds)
+            return;
+        const auto *subflow = dynamic_cast<const inet::tcp::SubflowConnection *>(source);
+        if (!subflow || subflow->getLocalPort() < portBase)
+            return;
+        const int pair = subflow->getParentModule()->getParentModule()->getIndex();
+        const int rank = (subflow->getLocalPort() - portBase) % portStride;
+        if (rank > 0 && rank <= static_cast<int>(rankBytes.at(pair).size()))
+            rankBytes[pair][rank - 1][bin] += bytes;
+    }
+
+    void finish() override
+    {
+        std::ofstream flowOut(par("flowFile").stringValue()), binsOut(par("binFile").stringValue());
+        flowOut << "flow_id,pair,offered_bytes,delivered_bytes,arrival_s,established_s,completion_s,failure_s\n";
+        std::vector<int> ids;
+        ids.reserve(flows.size());
+        for (const auto& entry : flows)
+            ids.push_back(entry.first);
+        std::sort(ids.begin(), ids.end());
+        for (int id : ids) {
+            const auto& flow = flows.at(id);
+            flowOut << id << ',' << flow.pair << ',' << flow.offered << ',' << flow.delivered << ','
+                    << flow.arrival << ',' << flow.established << ',' << flow.completion << ',' << flow.failure << '\n';
+        }
+        binsOut << "start_s,end_s";
+        for (size_t pair = 0; pair < pairBytes.size(); ++pair) {
+            binsOut << ",pair_" << pair << "_app_bytes";
+            for (size_t rank = 0; rank < rankBytes[pair].size(); ++rank)
+                binsOut << ",pair_" << pair << "_rank_" << rank + 1 << "_rx_bytes";
+        }
+        for (size_t link = 0; link < linkBytes.size(); ++link)
+            binsOut << ",link_" << link + 1 << "_wire_bytes";
+        binsOut << '\n';
+        for (size_t bin = 0; bin < seconds; ++bin) {
+            binsOut << bin << ',' << std::min(duration, SimTime(bin + 1, SIMTIME_S));
+            for (size_t pair = 0; pair < pairBytes.size(); ++pair) {
+                binsOut << ',' << pairBytes[pair][bin];
+                for (const auto& rank : rankBytes[pair])
+                    binsOut << ',' << rank[bin];
+            }
+            for (const auto& link : linkBytes)
+                binsOut << ',' << link[bin];
+            binsOut << '\n';
+        }
+        flowOut.close();
+        binsOut.close();
+        if (!flowOut || !binsOut)
+            throw cRuntimeError("Failed to write evaluation workload results");
+    }
+};
+
+Define_Module(EvaluationWorkloadMetrics);
+
+} // namespace mporbexperiments

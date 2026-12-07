@@ -3,6 +3,7 @@ package mporbexperiments.evaluation;
 simple EvaluationRecorder
 {
     parameters:
+        bool enabled = default(true);
         int numConnections;
         int firstConnectionRanks = default(0);
         bool recordPathMetrics = default(false);

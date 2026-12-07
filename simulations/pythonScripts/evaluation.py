@@ -209,7 +209,7 @@ def case_name(spec, controller):
     return f'{controller}_V{spec["value"]}_Run{spec["trial"]}'
 
 
-def config_lines(spec, controller):
+def config_lines(spec, controller, *, workload=False):
     tcp, algorithm, _, _ = PROTOCOLS[controller]
     name = spec['config']
     experiment = spec['experiment']
@@ -234,8 +234,16 @@ def config_lines(spec, controller):
              f'*.scenarioManager.script = xmldoc("{spec["scenario"]}")',
              f'**.tcp.typename = "{tcp}"', f'**.tcp.tcpAlgorithmClass = "{algorithm}"']
     if pareto:
-        lines += ['network = mporbexperiments.evaluation.EvaluationPareto',
-                  f'*.configurator.config = xmldoc("{PARETO_ROUTES}")']
+        lines.append(f'*.configurator.config = xmldoc("{PARETO_ROUTES}")')
+    if workload:
+        network = 'EvaluationWorkloadPareto' if pareto else 'EvaluationWorkloadDumbbell'
+        stride = max(map(len, paths)) + 1
+        lines += [f'network = mporbexperiments.evaluation.{network}', '*.recorder.enabled = false',
+                  '**.tcp.independentAppConnections = true', f'*.workloadMetrics.portStride = {stride}',
+                  f'*.workloadMetrics.flowFile = "results/{name}.staged.flows.csv"',
+                  f'*.workloadMetrics.binFile = "results/{name}.staged.csv"']
+    elif pareto:
+        lines.insert(len(lines) - 1, 'network = mporbexperiments.evaluation.EvaluationPareto')
     leocc = controller == 'LeoCCUncoupled'
     if leocc:
         lines += ['**.tcp.subflowAlgorithmClass = "LeoccFlavour"', f'**.tcp.initialSsthresh = {4000 * MSS}']
@@ -269,7 +277,14 @@ def config_lines(spec, controller):
         ranks = len(paths[c])
         client, server = f'*.client[{c}]', f'*.server[{c}]'
         source, sink = f'{client}.app[0]', f'{server}.app[0]'
-        lines += [f'{source}.typename = "MpTcpSessionApp"', f'{sink}.typename = "MpTcpSinkApp"',
+        if workload:
+            for app in (source, sink):
+                lines += [f'{app}.typename = "mporbexperiments.evaluation.EvaluationWorkloadEndpoint"',
+                          f'{app}.workloadFile = "{spec["arrivals"]}"', f'{app}.portStride = {stride}']
+            lines += [f'{client}.tcp.**.numberOfSubflows = {ranks}', f'{server}.tcp.**.numberOfSubflows = {ranks}',
+                      f'{client}.tcp.subflowRemoteAddresses = "{" ".join(f"server[{c}]%ppp{r}" for r in range(ranks))}"']
+        else:
+            lines += [f'{source}.typename = "MpTcpSessionApp"', f'{sink}.typename = "MpTcpSinkApp"',
                   f'{source}.connectAddress = "server[{c}]%ppp0"', f'{source}.connectPort = 1000',
                   f'{source}.localPort = 4000', f'{sink}.localPort = 1000',
                   f'{source}.tOpen = {start}s', f'{source}.tSend = {start}s',
@@ -281,7 +296,9 @@ def config_lines(spec, controller):
                   f'{source}.numberOfSubflows = {ranks}', f'{sink}.numberOfSubflows = {ranks}',
                   f'{client}.tcp.subflowRemoteAddresses = "{" ".join(f"server[{c}]%ppp{r}" for r in range(ranks))}"']
         if pareto and c >= spec['value']:
-            lines.append(f'{client}.tcp.conn-*.subflowStartTimes = "0s {spec["join"] - start:.6f}s"')
+            offsets = (f'"0s " + string(max(0s, {spec["join"]}s - simTime()))' if workload else
+                       f'"0s {spec["join"] - start:.6f}s"')
+            lines.append(f'{client}.tcp.conn-*.subflowStartTimes = {offsets}')
         if leocc:
             lines.append(f'{client}.numApps = {1 + ranks}')
             for rank in range(ranks):
@@ -302,7 +319,7 @@ def config_lines(spec, controller):
     return lines
 
 
-def generate(root, specs):
+def generate(root, specs, *, workload=False):
     root.mkdir(parents=True, exist_ok=True)
     (root / 'results').mkdir(exist_ok=True)
     lines = base_config()
@@ -314,6 +331,6 @@ def generate(root, specs):
         if relative not in paths:
             write_routes(root / relative, spec)
             paths.add(relative)
-        lines.extend(config_lines(spec, spec['controller']))
+        lines.extend(config_lines(spec, spec['controller'], workload=workload))
     (root / 'evaluation.ini').write_text('\n'.join(lines) + '\n', encoding='utf-8')
     (root / 'matrix.json').write_text(json.dumps(specs, indent=2) + '\n', encoding='utf-8')

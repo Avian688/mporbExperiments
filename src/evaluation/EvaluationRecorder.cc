@@ -86,7 +86,7 @@ class EvaluationRecorder : public cSimpleModule, public cListener
 
     void initialize(int stage) override
     {
-        if (stage != inet::INITSTAGE_LAST)
+        if (stage != inet::INITSTAGE_LAST || !par("enabled").boolValue())
             return;
         connections = par("numConnections").intValue();
         const int legacyRanks = par("firstConnectionRanks").intValue();
@@ -356,6 +356,8 @@ class EvaluationRecorder : public cSimpleModule, public cListener
 
     void finish() override
     {
+        if (!par("enabled").boolValue())
+            return;
         std::ofstream out(par("outputFile").stringValue());
         out << std::setprecision(12);
         writeHeader(out);

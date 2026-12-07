@@ -16,7 +16,7 @@
 #include "inet/common/socket/SocketTag_m.h"
 #include "inet/networklayer/common/L3AddressResolver.h"
 
-#include "WorkloadMetrics.h"
+#include "WorkloadObserver.h"
 
 namespace mporbexperiments {
 
@@ -40,7 +40,11 @@ void WorkloadEndpoint::initialize(int stage)
     if (stage != INITSTAGE_LAST)
         return;
 
-    metrics = check_and_cast<WorkloadMetrics *>(getModuleByPath(par("metricsModule").stringValue()));
+    metrics = check_and_cast<WorkloadObserver *>(getModuleByPath(par("metricsModule").stringValue()));
+    if (hasPar("senderModule")) {
+        senderModule = par("senderModule").stdstringValue();
+        receiverModule = par("receiverModule").stdstringValue();
+    }
     activePortBase = par("activePortBase");
     passivePortBase = par("passivePortBase");
     portStride = par("portStride");
@@ -50,7 +54,7 @@ void WorkloadEndpoint::initialize(int stage)
             throw cRuntimeError("Full-MSS padding requires a positive TCP MSS");
     }
     if (activePortBase < 1 || activePortBase > 65535 || passivePortBase < 1 || passivePortBase > 65535 ||
-            activePortBase == passivePortBase || portStride < 1)
+            (senderModule == receiverModule && activePortBase == passivePortBase) || portStride < 1)
         throw cRuntimeError("Invalid workload port blocks");
 
     readWorkload(par("workloadFile").stringValue());
@@ -79,6 +83,9 @@ void WorkloadEndpoint::readWorkload(const char *path)
         throw cRuntimeError("Missing or invalid workload header in '%s'", path);
     const int terminal = getParentModule()->getIndex();
     const auto *network = getParentModule()->getParentModule();
+    const bool separateHosts = senderModule != receiverModule;
+    const bool canSend = getParentModule()->isName(senderModule.c_str());
+    const bool canReceive = getParentModule()->isName(receiverModule.c_str());
     std::unordered_set<int> localPorts;
     int lineNumber = 1;
     while (readLine()) {
@@ -104,21 +111,21 @@ void WorkloadEndpoint::readWorkload(const char *path)
         };
         const int server = number(2, std::numeric_limits<int>::max());
         const int client = number(3, std::numeric_limits<int>::max());
-        if (server != terminal && client != terminal)
+        const bool sending = canSend && server == terminal;
+        if (!sending && (!canReceive || client != terminal))
             continue;
         const int id = number(0, std::numeric_limits<int>::max());
         const auto size = number(4, std::numeric_limits<std::int32_t>::max());
         const int slot = number(5, 65535);
         const std::int64_t lastOffset = (static_cast<std::int64_t>(slot) + 1) * portStride - 1;
         const simtime_t arrival = SimTime::parse(fields[1].c_str());
-        if (size == 0 || arrival < SIMTIME_ZERO || server == client ||
+        if (size == 0 || arrival < SIMTIME_ZERO || (!separateHosts && server == client) ||
                 lastOffset + std::max(activePortBase, passivePortBase) > 65535 ||
-                lastOffset >= std::abs(activePortBase - passivePortBase) ||
-                network->getSubmodule("userTerminal", server) == nullptr ||
-                network->getSubmodule("userTerminal", client) == nullptr)
+                (!separateHosts && lastOffset >= std::abs(activePortBase - passivePortBase)) ||
+                network->getSubmodule(senderModule.c_str(), server) == nullptr ||
+                network->getSubmodule(receiverModule.c_str(), client) == nullptr)
             throw cRuntimeError("Invalid workload transfer on row %d in '%s'", lineNumber, path);
 
-        const bool sending = server == terminal;
         const int port = (sending ? activePortBase : passivePortBase) + slot * portStride;
         if (!localPorts.insert(port).second)
             throw cRuntimeError("Workload slot %d reuses a port at terminal %d", slot, terminal);
@@ -138,10 +145,13 @@ bool WorkloadEndpoint::open(const Transfer& transfer)
 {
     L3Address destination;
     if (transfer.sending) {
-        auto *client = getParentModule()->getParentModule()->getSubmodule("userTerminal", transfer.client);
+        auto *client = getParentModule()->getParentModule()->getSubmodule(receiverModule.c_str(), transfer.client);
         // LeoSatellites assigns this address on the dynamically created PPP interface.
         // A previously attached terminal retains the address during a handover.
-        destination = L3AddressResolver().addressOf(client, L3AddressResolver::ADDR_IPv4);
+        if (senderModule == receiverModule)
+            destination = L3AddressResolver().addressOf(client, L3AddressResolver::ADDR_IPv4);
+        else
+            destination = L3AddressResolver().resolve((client->getFullPath() + "%ppp0").c_str(), L3AddressResolver::ADDR_IPv4);
         if (destination.isUnspecified())
             return false;
     }

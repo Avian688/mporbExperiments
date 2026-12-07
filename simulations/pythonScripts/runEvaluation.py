@@ -74,14 +74,17 @@ def library_inputs(controller):
     return binaries, signatures
 
 
-def simulate(job):
+def simulate(job, *, workload_root=None, workload_ned=None):
     root, spec, binaries, signatures, timeout, rerun = job
     name = spec['config']
     output = root / 'results' / f'{name}.csv'
     staged = output.with_suffix('.staged.csv')
     marker = output.with_suffix('.complete.json')
+    workload = workload_root is not None
+    flow_output = output.with_suffix('.flows.csv')
+    staged_flows = staged.with_suffix('.flows.csv')
     digest = hashlib.sha256(json.dumps([spec, signatures, base_config(),
-                                        config_lines(spec, spec['controller'])], sort_keys=True).encode())
+                                        config_lines(spec, spec['controller'], workload=workload)], sort_keys=True).encode())
     input_paths = [root / spec['scenario']]
     if spec['experiment'] == '6':
         input_paths = [PARETO_NED, root / PARETO_ROUTES, *input_paths]
@@ -89,22 +92,37 @@ def simulate(job):
         input_paths.insert(0, NED)
     if spec['controller'] == 'SaTCPUncoupled':
         input_paths.append(NED.with_name('EvaluationSatcp.ned'))
+    if workload:
+        input_paths.extend((workload_ned, root / spec['arrivals']))
     for path in input_paths:
         digest.update(path.read_bytes())
     fingerprint = digest.hexdigest()
-    if not rerun and output.is_file() and marker.is_file():
-        previous = json.loads(marker.read_text(encoding='utf-8'))
-        if previous == {'fingerprint': fingerprint, 'bytes': output.stat().st_size}:
+    def receipt(counters, flows):
+        sizes = {'fingerprint': fingerprint, 'bytes': counters.stat().st_size}
+        if workload:
+            sizes['flow_bytes'] = flows.stat().st_size
+        return sizes
+
+    if not rerun and output.is_file() and marker.is_file() and (not workload or flow_output.is_file()):
+        if json.loads(marker.read_text(encoding='utf-8')) == receipt(output, flow_output):
             return name
     staged.unlink(missing_ok=True)
-    log = SIM_DIR / 'logs' / 'evaluation' / root.relative_to(ROOT) / f'{name}.log'
-    if not logged(command(spec, binaries), root, log, timeout) or not staged.is_file():
+    if workload:
+        staged_flows.unlink(missing_ok=True)
+    suite_root = workload_root if workload else ROOT
+    log = SIM_DIR / 'logs' / suite_root.name / root.relative_to(suite_root) / f'{name}.log'
+    if (not logged(command(spec, binaries), root, log, timeout) or not staged.is_file() or
+            (workload and not staged_flows.is_file())):
         raise RuntimeError(f'{name} failed; inspect {log}')
     for extension in ('.vec', '.vci', '.sca'):
         staged.with_suffix(extension).unlink(missing_ok=True)
+    if workload:
+        marker.unlink(missing_ok=True)
     staged.replace(output)
+    if workload:
+        staged_flows.replace(flow_output)
     temporary = marker.with_suffix('.tmp')
-    temporary.write_text(json.dumps({'fingerprint': fingerprint, 'bytes': output.stat().st_size}) + '\n')
+    temporary.write_text(json.dumps(receipt(output, flow_output)) + '\n')
     temporary.replace(marker)
     return name
 

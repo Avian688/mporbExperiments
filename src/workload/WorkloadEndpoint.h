@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -10,7 +11,7 @@
 
 namespace mporbexperiments {
 
-class WorkloadMetrics;
+class WorkloadObserver;
 
 class WorkloadEndpoint : public omnetpp::cSimpleModule, public inet::TcpSocket::ICallback
 {
@@ -35,7 +36,9 @@ class WorkloadEndpoint : public omnetpp::cSimpleModule, public inet::TcpSocket::
         bool finished = false;
     };
 
-    WorkloadMetrics *metrics = nullptr;
+    WorkloadObserver *metrics = nullptr;
+    std::string senderModule = "userTerminal";
+    std::string receiverModule = "userTerminal";
     omnetpp::cMessage *dispatch = nullptr;
     int activePortBase = 0;
     int passivePortBase = 0;

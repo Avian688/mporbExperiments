@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Run Experiments 1–6 with finite SpaceGEN downloads on the evaluation topologies."""
+
+import argparse
+import csv
+from collections import Counter
+import hashlib
+import json
+import math
+from pathlib import Path
+import random
+import signal
+
+import evaluation
+from experiments import SIM_DIR
+from plotEvaluation import max_min_allocation
+from runEvaluation import build_matrix, interrupted, library_inputs, selected_modes, simulate
+from runExperiments import parallel
+
+
+ROOT = SIM_DIR / 'experiments' / 'evaluationWorkload'
+NED = evaluation.NED.with_name('EvaluationWorkload.ned')
+PROFILE = Path(__file__).with_name('evaluationWorkload') / 'spacegen_download_sizes.csv'
+SPACEGEN_MODEL = Path('data/downloads/correlation.txt')
+SPACEGEN_COMMIT = '158cd35785ab1e2236d830f4eeef8a7f944c1790'
+EXPERIMENTS = ('1', '2', '3', '4', '5', '6')
+DEFAULT_LOAD = .85
+DEFAULT_SIGMA = 1.
+PORT_BASE = 1024
+
+
+def object_size_profile(spacegen):
+    """Marginalize the published joint object distribution over requests."""
+    weights = Counter()
+    with (spacegen / SPACEGEN_MODEL).open(newline='', encoding='utf-8') as source:
+        for row in csv.reader(source):
+            # Nine location popularities followed by decimal KB and object probability.
+            *popularity, size_kb, probability = row
+            if len(popularity) != 9:
+                raise ValueError('Expected the nine-location SpaceGEN download model')
+            size = 1000 * int(size_kb)
+            weights[size] += sum(map(int, popularity)) * float(probability)
+    count = sum(weights.values())
+    return [(size, weight / count) for size, weight in sorted(weights.items()) if size > 0 and weight > 0]
+
+
+def read_profile():
+    with PROFILE.open(newline='', encoding='utf-8') as source:
+        return [(int(row['size_bytes']), float(row['probability'])) for row in csv.DictReader(source)]
+
+
+def offered_rates(spec, load):
+    if spec['ideal'] is not None:
+        reference = spec['ideal']
+    elif spec['experiment'] == '6':
+        # Equal sharing is feasible with Red's initial T-only paths.
+        reference = [sum(spec['capacities']) / spec['foreground']] * spec['foreground']
+    else:
+        reference = max_min_allocation(spec['paths'], spec['capacities'])
+    return [float(rate) * load for rate in reference]
+
+
+def arrival_window(duration):
+    return 2., duration - min(15., duration / 10)
+
+
+def make_arrivals(spec, profile):
+    # Schedule independently per pair with separate RNGs for times and object sizes.
+    sizes, weights = zip(*profile)
+    mean_bytes = sum(size * weight for size, weight in profile) / sum(weights)
+    start, stop = spec['arrival_window_s']
+    sigma = spec['arrival_sigma']
+    stride = max(map(len, spec['paths'])) + 1
+    arrivals = []
+    for pair, rate in enumerate(spec['offered_mbps_by_pair']):
+        time_rng = random.Random(f'{spec["trial"]}:{pair}:time')
+        size_rng = random.Random(f'{spec["trial"]}:{pair}:size')
+        mean_gap = 8 * mean_bytes / (rate * 1e6)
+        log_mean = math.log(mean_gap) - sigma * sigma / 2
+        time = start
+        count = 0
+        while True:
+            time += time_rng.lognormvariate(log_mean, sigma)
+            if time >= stop:
+                break
+            if PORT_BASE + (count + 1) * stride - 1 > 65535:
+                raise ValueError(f'Pair {pair} exceeds TCP port space. Reduce --load or --duration.')
+            size = size_rng.choices(sizes, weights, k=1)[0]
+            arrivals.append((time, pair, size, count))
+            count += 1
+    return sorted(arrivals)
+
+
+def generate(root, specs, profile):
+    root.mkdir(parents=True, exist_ok=True)
+    manifest = root / 'matrix.json'
+    previous = json.loads(manifest.read_text(encoding='utf-8')) if manifest.is_file() else []
+    generated = set()
+    for spec in specs:
+        relative = spec['arrivals']
+        if relative in generated:
+            continue
+        arrivals = make_arrivals(spec, profile)
+        if not arrivals:
+            raise ValueError(f'{relative}: no downloads scheduled. Increase --load or --duration.')
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        with (root / relative).open('w', newline='', encoding='utf-8') as target:
+            writer = csv.writer(target, lineterminator='\n')
+            writer.writerow(('id', 'start_s', 'server', 'client', 'bytes', 'port_slot'))
+            writer.writerows((i, f'{time:.12f}', pair, pair, size, slot)
+                             for i, (time, pair, size, slot) in enumerate(arrivals))
+        generated.add(relative)
+    evaluation.generate(root, specs, workload=True)
+    # Keep plot metadata for earlier selections whose saved schedule still matches.
+    by_arrival = {spec['arrivals']: spec for spec in specs}
+    schedule_fields = ('profile_sha256', 'arrival_window_s', 'arrival_sigma', 'offered_mbps_by_pair')
+    cases = {spec['config']: spec for spec in specs}
+    for older in previous:
+        current = by_arrival.get(older['arrivals'])
+        if current is None or all(older[field] == current[field] for field in schedule_fields):
+            cases.setdefault(older['config'], older)
+    if len(cases) > len(specs):
+        manifest.write_text(json.dumps(list(cases.values()), indent=2) + '\n', encoding='utf-8')
+
+
+def run_workload(job):
+    return simulate(job, workload_root=ROOT, workload_ned=NED)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--experiments', nargs='+', choices=EXPERIMENTS, default=EXPERIMENTS)
+    parser.add_argument('--protocols', nargs='+', choices=tuple(evaluation.PROTOCOLS))
+    parser.add_argument('--variants', nargs='+', choices=tuple(v for variants in evaluation.VARIANTS.values() for v in variants))
+    parser.add_argument('--experiment4-handover', choices=('on', 'off', 'both'), default='on')
+    parser.add_argument('--values', nargs='+', type=int)
+    parser.add_argument('--trials', type=int, default=evaluation.TRIALS)
+    parser.add_argument('--cores', type=int, default=1)
+    parser.add_argument('--duration', type=float, default=evaluation.DURATION)
+    parser.add_argument('--timeout', type=float, default=7200, help='Wall-clock timeout per run, in seconds')
+    parser.add_argument('--load', type=float, default=DEFAULT_LOAD, help='Fraction of initial feasible per-pair rates')
+    parser.add_argument('--arrival-sigma', type=float, default=DEFAULT_SIGMA, help='Shape of log-normal arrival gaps')
+    parser.add_argument('--spacegen-dir', type=Path, help='Use the download model from a SpaceGEN checkout')
+    parser.add_argument('--step', choices=('all', 'generate', 'simulate', 'plot'), default='all')
+    parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--rerun', action='store_true')
+    args = parser.parse_args()
+    for value, lower, name in ((args.duration, 3, 'duration'), (args.timeout, 0, 'timeout'),
+                               (args.load, 0, 'load'), (args.arrival_sigma, 0, 'arrival-sigma')):
+        if not math.isfinite(value) or value <= lower:
+            parser.error(f'--{name} must be finite and greater than {lower}')
+    if args.cores < 1 or args.trials < 1:
+        parser.error('--cores and --trials must be positive')
+    if args.spacegen_dir and args.step == 'plot':
+        parser.error('--step plot reads saved schedules and does not need --spacegen-dir')
+
+    matrix = {mode: build_matrix(args, *mode) for mode in selected_modes(args)}
+    matrix = {mode: specs for mode, specs in matrix.items() if specs}
+    if not matrix:
+        parser.error('No matching experiment configurations')
+    count = sum(map(len, matrix.values()))
+    print(f'{count} workload evaluation runs selected', flush=True)
+    if not args.dry_run and args.step != 'plot':
+        profile = object_size_profile(args.spacegen_dir) if args.spacegen_dir else read_profile()
+        profile_hash = hashlib.sha256(repr(profile).encode()).hexdigest()
+        profile_origin = (str(SPACEGEN_MODEL) if args.spacegen_dir else
+                          f'ConnectedSystemsLab/SpaceGEN@{SPACEGEN_COMMIT}/{SPACEGEN_MODEL}')
+    if not args.dry_run and args.step in ('all', 'simulate'):
+        inputs = {controller: library_inputs(controller)
+                  for controller in dict.fromkeys(spec['controller'] for specs in matrix.values() for spec in specs)}
+    for (experiment, variant, handover), specs in matrix.items():
+        mode = evaluation.directory(experiment, variant, handover, args.duration).relative_to(evaluation.ROOT)
+        root = ROOT / mode / f'load{args.load:g}-sigma{args.arrival_sigma:g}'
+        print(f'Experiment {experiment}: {len(specs)} runs, {root}', flush=True)
+        if args.dry_run:
+            for spec in specs:
+                print(spec['config'])
+            continue
+        if args.step != 'plot':
+            for spec in specs:
+                spec.update(arrivals=f'arrivals/V{spec["value"]}_Run{spec["trial"]}.csv',
+                            profile='SpaceGEN downloads', profile_origin=profile_origin, profile_sha256=profile_hash,
+                            arrival_window_s=list(arrival_window(args.duration)), arrival_sigma=args.arrival_sigma,
+                            load=args.load, offered_mbps_by_pair=offered_rates(spec, args.load))
+            generate(root, specs, profile)
+        if args.step in ('all', 'simulate'):
+            parallel(run_workload,
+                     [(root, spec, *inputs[spec['controller']], args.timeout, args.rerun) for spec in specs], args.cores)
+        if args.step in ('all', 'plot'):
+            from plotEvaluationWorkload import plot
+            plot(root, SIM_DIR / 'plots' / ROOT.name / root.relative_to(ROOT), [spec['config'] for spec in specs])
+
+
+if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        main()
+    except KeyboardInterrupt:
+        raise SystemExit('Workload evaluation cancelled')
+    except (OSError, RuntimeError, ValueError) as error:
+        raise SystemExit(str(error))

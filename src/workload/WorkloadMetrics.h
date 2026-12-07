@@ -10,11 +10,13 @@
 #include <utility>
 #include <vector>
 
+#include "WorkloadObserver.h"
+
 namespace mporbexperiments {
 
 class WorkloadTcpDiagnostics;
 
-class WorkloadMetrics : public omnetpp::cSimpleModule, public omnetpp::cListener
+class WorkloadMetrics : public omnetpp::cSimpleModule, public omnetpp::cListener, public WorkloadObserver
 {
   private:
     struct Flow {
@@ -155,11 +157,11 @@ class WorkloadMetrics : public omnetpp::cSimpleModule, public omnetpp::cListener
   public:
     ~WorkloadMetrics() override;
     void registerFlow(int id, int64_t expectedBytes, omnetpp::simtime_t arrival, int server, int client,
-                      int passivePort, int portStride);
-    void connectionEstablished(int id);
-    void watchDiagnosticConnection(int id, omnetpp::cModule *terminal, int socketId, bool sender);
-    void socketFailed(int id);
-    void receiveBytes(int id, int64_t receivedBytes);
+                      int passivePort, int portStride) override;
+    void connectionEstablished(int id) override;
+    void watchDiagnosticConnection(int id, omnetpp::cModule *terminal, int socketId, bool sender) override;
+    void socketFailed(int id) override;
+    void receiveBytes(int id, int64_t receivedBytes) override;
 };
 
 } // namespace mporbexperiments

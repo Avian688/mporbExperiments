@@ -1,0 +1,42 @@
+package mporbexperiments.evaluation;
+
+import inet.applications.contract.IApp;
+
+simple EvaluationWorkloadEndpoint like IApp
+{
+    parameters:
+        @class(mporbexperiments::WorkloadEndpoint);
+        string workloadFile;
+        string metricsModule = default("^.^.workloadMetrics");
+        string senderModule = default("client");
+        string receiverModule = default("server");
+        int activePortBase = default(1024);
+        int passivePortBase = default(1024);
+        int portStride = default(6);
+        bool fullMssPadding = default(false);
+    gates:
+        input socketIn;
+        output socketOut;
+}
+
+simple EvaluationWorkloadMetrics
+{
+    parameters:
+        @class(mporbexperiments::EvaluationWorkloadMetrics);
+        int portBase = default(1024);
+        int portStride = default(6);
+        string flowFile;
+        string binFile;
+}
+
+network EvaluationWorkloadDumbbell extends EvaluationDumbbell
+{
+    submodules:
+        workloadMetrics: EvaluationWorkloadMetrics;
+}
+
+network EvaluationWorkloadPareto extends EvaluationPareto
+{
+    submodules:
+        workloadMetrics: EvaluationWorkloadMetrics;
+}

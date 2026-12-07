@@ -48,6 +48,57 @@ group. Each plot shows both availability curves and its pair count.
 Use `--step plot` to regenerate the figures, `--step generate` to inspect
 the inputs, or `--duration 17` to exercise the first handover in a short run.
 
+## MPOrb workload evaluation
+
+`runEvaluationWorkload.py` runs the numbered Experiments 1–6 with finite
+downloads and the same layouts, congestion controllers, rank assignments,
+and handover and route-change schedules as the bulk-transfer suite. In
+Experiment 6, Red downloads still active at 30 s may open the serial path.
+New Red downloads can use both ranks from 30 s onwards.
+
+From `simulations/pythonScripts`, after building the release libraries:
+
+```sh
+python3 runEvaluationWorkload.py --cores 25
+```
+
+Inputs and results are under `simulations/experiments/evaluationWorkload`.
+Logs and plots have their own `evaluationWorkload` folders. Each mode and
+duration has a separate `load0.85-sigma1` subdirectory by default. The
+original bulk-transfer suite continues to use `evaluation` and its usual
+runner. Use `--step generate` to inspect schedules or `--step plot` with
+the original selections to replot saved results. `--experiments`,
+`--protocols`, `--values`, `--trials` and `--experiment4-handover` select runs
+as in the bulk-transfer suite.
+
+Download sizes come from the [SpaceGEN](https://github.com/ConnectedSystemsLab/SpaceGEN)
+download model released with [StarCDN (SIGCOMM 2025)](https://doi.org/10.1145/3718958.3754345).
+The bundled 66-point distribution comes from `data/downloads/correlation.txt`
+at commit `158cd35785ab1e2236d830f4eeef8a7f944c1790`. Each row's object weight
+is multiplied by its total popularity across the nine locations to sample
+requests. Size buckets are converted from decimal KB to bytes. Use
+`--spacegen-dir /path/to/SpaceGEN` to derive the distribution directly from
+a checkout. The bundled distribution has a mean of about 713 kB.
+
+The simulator uses open-loop log-normal arrival gaps, with shape 1 by default
+as in the less bursty workload in [m3 (SIGCOMM 2024), §5.1](https://cs.stanford.edu/~keithw/sigcomm2024/sigcomm24-final408-acmpaginated.pdf#page=9).
+These are synthetic arrivals. `--load` scales the initial feasible rates
+used to set each pair's mean offered load. This load stays fixed across
+events and is independent of the number of subflows a download opens.
+`--arrival-sigma` changes burstiness. Each trial uses one saved schedule for
+all selected controllers, including the same request times, sizes and pairs.
+Arrivals start at 2 s and finish before a drain period of up to 15 s.
+
+The runner records one compact row per download and one-second counters
+for application goodput, received payload by rank, and core-link wire bytes.
+It plots goodput, demand-aware Jain fairness, and median and P95 completion
+time by download size. FCT starts at the scheduled request time, includes
+connection setup, and uses completed downloads. Offered and completed counts
+are in `fct_by_size.csv`. Fairness averages seconds with at least two pairs
+with demand for half the bin and divides each pair's delivered bytes by its
+observed time with demand. Experiment 6 also plots goodput by group and TCP
+payload on Red's added path over time.
+
 ## MPOrb evaluation
 
 Run from `simulations/pythonScripts` after building the release libraries.
