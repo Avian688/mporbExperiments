@@ -7,12 +7,13 @@ from collections import defaultdict
 import numpy as np
 
 from evaluation import PROTOCOLS, SWEEP_LABELS
-from plotEvaluation import finite_mean, write_csv, save_pdf, top_legend
+from plotEvaluation import R_FAIR_LABEL, cases_for, finite_mean, write_csv, save_pdf, top_legend
 from plotStyle import plot_style
 
 
+LONG_FLOW_MIN_BYTES = 10_000_000
 SIZE_BANDS = ((0, 100_000, 'up_to_100kB'), (100_000, 1_000_000, '100kB_to_1MB'),
-              (1_000_000, 10_000_000, '1MB_to_10MB'), (10_000_000, None, 'over_10MB'))
+              (1_000_000, LONG_FLOW_MIN_BYTES, '1MB_to_10MB'), (LONG_FLOW_MIN_BYTES, None, 'over_10MB'))
 
 
 def flow_metrics(root, spec, starts, ends):
@@ -74,25 +75,33 @@ def summarize(root, spec):
     eligible = demand >= widths[:, None] / 2
     rates = np.divide(apps * 8e-6, demand, out=np.zeros_like(demand), where=eligible)
     counts = eligible.sum(axis=1)
+    totals = rates.sum(axis=1)
     norm = np.square(rates).sum(axis=1) * counts
-    jain = np.divide(np.square(rates.sum(axis=1)), norm, out=np.full(len(widths), np.nan),
-                     where=(counts > 1) & (norm > 0))
+    valid_fairness = (counts > 1) & (norm > 0)
+    jain = np.divide(np.square(totals), norm, out=np.full(len(widths), np.nan), where=valid_fairness)
+    r_fair = np.full(len(widths), np.nan)
+    r_fair[valid_fairness] = (rates[valid_fairness].std(axis=1, where=eligible[valid_fairness]) /
+                              totals[valid_fairness])
     measured_seconds = widths[measuring].sum()
     if measured_seconds <= 0:
         raise ValueError(f'{name}: arrival window contains no whole one-second bins')
+    completed = np.isfinite(flows[:, 1])
+    long_flows = flows[(flows[:, 0] > LONG_FLOW_MIN_BYTES) & completed & (flows[:, 1] > 0)]
     summary = dict(config=name, value=spec['value'], trial=spec['trial'], controller=spec['controller'],
                    offered_mbps=sum(spec['offered_mbps_by_pair']),
                    goodput_mbps=apps[measuring].sum() * 8e-6 / measured_seconds,
                    forward_core_wire_mbps=links[measuring].sum() * 8e-6 / measured_seconds,
                    mean_second_demand_jain=finite_mean(jain[measuring]),
-                   fairness_bins=int(np.isfinite(jain[measuring]).sum()), flows=len(flows),
-                   completed=int(np.isfinite(flows[:, 1]).sum()))
+                   mean_second_demand_r_fair=finite_mean(r_fair[measuring]),
+                   long_flow_mean_goodput_mbps=finite_mean(long_flows[:, 0] * 8e-6 / long_flows[:, 1]),
+                   fairness_bins=int((valid_fairness & measuring).sum()), flows=len(flows),
+                   completed=int(completed.sum()))
     fct = []
     for lower, upper, band in SIZE_BANDS:
         mask = flows[:, 0] > lower
         if upper is not None:
             mask &= flows[:, 0] <= upper
-        complete = flows[mask & np.isfinite(flows[:, 1]), 1]
+        complete = flows[mask & completed, 1]
         median, p95 = np.percentile(1000 * complete, [50, 95]) if len(complete) else (np.nan, np.nan)
         fct.append(dict(config=name, controller=spec['controller'], value=spec['value'], trial=spec['trial'],
                         size_band=band, offered=int(mask.sum()), completed=len(complete), median_ms=median, p95_ms=p95))
@@ -105,18 +114,32 @@ def summarize(root, spec):
     return summary, fct, np.r_[starts, ends[-1]], {key: values * 8e-6 / widths for key, values in traces.items()}
 
 
-def sweep_plot(plt, output, rows, metric, xlabel, ylabel):
+def sweep_plot(plt, output, rows, metric, xlabel, ylabel, *, show_trial_spread=False):
     values = sorted({row['value'] for row in rows})
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row['controller'], row['value']].append(row)
     fig, ax = plt.subplots(figsize=(6, 3), layout='constrained')
     for controller in dict.fromkeys(row['controller'] for row in rows):
-        averages = [finite_mean([row[metric] for row in rows
-                                if row['controller'] == controller and row['value'] == value]) for value in values]
-        if np.isfinite(averages).any():
-            name, colour = PROTOCOLS[controller][2:]
-            ax.plot(values, averages, marker='o', color=colour, label=name)
+        trials = [cases_for(groups, controller, value, metric) for value in values]
+        if not any(sample.size for sample in trials):
+            continue
+        averages = np.asarray([finite_mean(sample) for sample in trials])
+        if metric == 'mean_second_demand_r_fair':
+            averages = 1 - averages
+        name, colour = PROTOCOLS[controller][2:]
+        ax.plot(values, averages, marker='o', color=colour, label=name)
+        if show_trial_spread:
+            spread = np.asarray([sample.std(ddof=1) if sample.size > 1 else np.nan for sample in trials])
+            has_spread = np.isfinite(spread)
+            if has_spread.any():
+                ax.errorbar(np.asarray(values)[has_spread], averages[has_spread], yerr=spread[has_spread],
+                            fmt='none', ecolor=colour, capsize=3)
     ax.set(xlabel=xlabel, ylabel=ylabel, xticks=values)
-    if metric.endswith('jain'):
+    if metric.endswith(('jain', 'r_fair')):
         ax.set_ylim(top=1.01)
+    if show_trial_spread and not ax.lines:
+        ax.text(.5, .5, 'No completed downloads over 10 MB', transform=ax.transAxes, ha='center', va='center')
     ax.grid(alpha=.2)
     top_legend(ax)
     save_pdf(plt, fig, output)
@@ -150,6 +173,10 @@ def plot(root, output, configs):
         sweep_plot(plt, output / 'goodput', summaries, 'goodput_mbps', xlabel, 'Aggregate goodput (Mbps)')
         sweep_plot(plt, output / 'demand_fairness', summaries, 'mean_second_demand_jain', xlabel,
                    "Jain's fairness (pairs with demand)")
+        sweep_plot(plt, output / 'demand_fairness_r_fair', summaries, 'mean_second_demand_r_fair', xlabel,
+                   f'{R_FAIR_LABEL} (pairs with demand)')
+        sweep_plot(plt, output / 'long_flow_goodput', summaries, 'long_flow_mean_goodput_mbps', xlabel,
+                   'Mean long-flow goodput (Mbps)', show_trial_spread=True)
         for _, _, band in SIZE_BANDS:
             rows = [row for row in fcts if row['size_band'] == band and row['completed']]
             if rows:

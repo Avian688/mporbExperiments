@@ -113,13 +113,20 @@ Arrivals start at 2 s and finish before a drain period of up to 15 s.
 
 The runner records one compact row per download and one-second counters
 for application goodput, received payload by rank, and core-link wire bytes.
-It plots goodput, demand-aware Jain fairness, and median and P95 completion
-time by download size. FCT starts at the scheduled request time, includes
-connection setup, and uses completed downloads. Offered and completed counts
-are in `fct_by_size.csv`. Fairness averages seconds with at least two pairs
-with demand for half the bin and divides each pair's delivered bytes by its
-observed time with demand. Experiment 6 also plots goodput by group and TCP
-payload on Red's added path over time.
+It plots goodput, demand-aware Jain fairness and `1 − R_fair`, and median and
+P95 completion time by download size. Both fairness metrics use the same
+one-second bins and pairs. A pair qualifies with demand for at least half the
+bin, and its rate is its delivered bytes divided by its time with demand.
+Bins need at least two qualifying pairs and positive combined goodput.
+`runs.csv` stores the mean per-second Jain and raw `R_fair` for each run.
+
+`long_flow_goodput.pdf` shows the mean goodput for completed downloads larger
+than 10 MB. Each download's goodput is its size divided by its FCT. FCT starts
+at the scheduled request time and includes connection setup. Each point
+averages the per-trial means, and its bars show ±1 sample standard deviation
+when at least two trials have completed long downloads. Offered and completed
+counts are in `fct_by_size.csv`. Experiment 6 also plots goodput by group and
+TCP payload on Red's added path over time.
 
 ### Diagnosing a stalled workload run
 

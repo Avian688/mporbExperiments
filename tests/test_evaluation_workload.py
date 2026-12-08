@@ -1,5 +1,6 @@
 import csv
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -11,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'simulations' / 'pythonScripts'))
 
 import evaluation
+import plotEvaluationWorkload as workload_plots
 import runEvaluationWorkload as workload
 from runEvaluation import build_matrix
 from runExperiments import logged
@@ -49,6 +51,52 @@ class WorkloadEvaluationTests(unittest.TestCase):
         self.assertEqual(workload.offered_rates(access, .85), [17, 153])
         self.assertEqual(workload.ROOT.name, 'evaluationWorkload')
         self.assertEqual(evaluation.ROOT.name, 'evaluation')
+
+    def test_fairness_and_long_flow_goodput_from_saved_results(self):
+        from matplotlib.axes import Axes
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            results = root / 'results'
+            results.mkdir()
+            (root / 'arrivals.csv').write_text('id,start_s,server,client,bytes,port_slot\n'
+                                               '1,0,0,0,12000000,0\n'
+                                               '2,0,1,1,10000000,0\n'
+                                               '3,1.75,2,2,16000000,0\n')
+            specs = []
+            for trial, finish in ((1, 2), (2, 1.5)):
+                spec = evaluation.scenario('1', 20, trial, duration=3, variant='static')
+                name = f'Omega_V20_Run{trial}'
+                spec.update(config=name, controller='Omega', arrivals='arrivals.csv',
+                            arrival_window_s=[0, 3], offered_mbps_by_pair=[20, 20, 20])
+                specs.append(spec)
+                (results / f'{name}.csv').write_text('start_s,end_s,pair_0_app_bytes,pair_1_app_bytes,'
+                                                     'pair_2_app_bytes,link_1_wire_bytes,link_2_wire_bytes,link_3_wire_bytes\n'
+                                                     '0,1,9000000,10000000,0,0,0,0\n'
+                                                     '1,2,3000000,0,0,0,0,0\n'
+                                                     '2,3,0,0,1000000,0,0,0\n')
+                (results / f'{name}.flows.csv').write_text('flow_id,pair,offered_bytes,delivered_bytes,arrival_s,'
+                                                           'established_s,completion_s,failure_s\n'
+                                                           f'1,0,12000000,12000000,0,0,{finish},-1\n'
+                                                           '2,1,10000000,10000000,0,0,1,-1\n'
+                                                           '3,2,16000000,1000000,1.75,1.75,-1,-1\n')
+            (root / 'matrix.json').write_text(json.dumps(specs))
+
+            output = root / 'plots'
+            with patch.object(Axes, 'errorbar', autospec=True, side_effect=Axes.errorbar) as errorbar:
+                workload_plots.plot(root, output, [spec['config'] for spec in specs])
+                errorbar.assert_called_once()
+                self.assertAlmostEqual(errorbar.call_args.args[2][0], 56)
+                self.assertAlmostEqual(errorbar.call_args.kwargs['yerr'][0], math.sqrt(128))
+
+            with (output / 'runs.csv').open(newline='') as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual([float(row['long_flow_mean_goodput_mbps']) for row in rows], [48, 64])
+            self.assertEqual([int(row['fairness_bins']) for row in rows], [1, 1])
+            self.assertAlmostEqual(float(rows[0]['mean_second_demand_jain']), 152**2 / (2 * (72**2 + 80**2)))
+            self.assertAlmostEqual(float(rows[0]['mean_second_demand_r_fair']), 4 / 152)
+            for figure in ('demand_fairness', 'demand_fairness_r_fair', 'long_flow_goodput'):
+                self.assertTrue((output / f'{figure}.pdf').is_file())
 
     def test_stall_captures_live_process_before_timeout(self):
         with TemporaryDirectory() as directory:
