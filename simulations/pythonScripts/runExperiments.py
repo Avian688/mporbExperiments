@@ -95,7 +95,7 @@ def terminate(process):
             pass
 
 
-def logged(command_line, cwd, log_path, timeout):
+def logged(command_line, cwd, log_path, timeout, *, wait=None):
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open('w') as handle:
         handle.write(json.dumps(command_line) + '\n')
@@ -107,7 +107,7 @@ def logged(command_line, cwd, log_path, timeout):
                 stderr=subprocess.STDOUT, start_new_session=True)
             ACTIVE.add(process)
         try:
-            code = process.wait(timeout=timeout)
+            code = process.wait(timeout=timeout) if wait is None else wait(process, timeout)
             handle.write(f'\nExit code: {code}\n')
             return code == 0
         except subprocess.TimeoutExpired:

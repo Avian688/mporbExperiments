@@ -1,5 +1,27 @@
 # MpORB multipath experiments
 
+## Experiment overview
+
+| Suite or experiment | What it measures |
+| --- | --- |
+| [Bulk-transfer evaluation](#mporb-evaluation) | Controlled MPOrb microbenchmarks. A and B isolate the utilisation boost and bandwidth shuffling. Experiments 1–6 compare controllers under asymmetric load, different subflow counts, RTT differences, changing route sharing, access limits and overlapping paths. |
+| [Finite-download evaluation](#mporb-workload-evaluation) | Runs the same numbered Experiments 1–6 with SpaceGEN download sizes and seeded arrivals to measure transfer completion time, goodput and fairness under finite demand. |
+| [LEO path availability](#leo-path-availability) | Measures how often 300 terminal pairs have 1–10 core edge-disjoint paths, and the propagation RTT overhead of those paths. |
+| [LEO web-search workload](#experimentworkload) | Evaluates finite downloads over the moving constellation. Includes the original `legacy` layout and two eastbound layouts with 72 and 76 pairs. |
+| [ExperimentLeo](simulations/experiments/experimentLeo/README.md) | Five persistent US–UK downloads on the constellation for 300 s. Compares controllers and subflow counts using saved routes. |
+| [ExperimentLeoLoadBalance](simulations/experiments/experimentLeoLoadBalance/README.md) | Replays 70 s of the same five-pair scenario to measure goodput and connection fairness during changing contention. |
+| [ExperimentLeoLoadBalanceBackground](simulations/experiments/experimentLeoLoadBalanceBackground/README.md) | Two New York–London connections share core paths. Five single-subflow background connections load A's private path at 20–40 s and B's at 60–80 s. |
+| [ExperimentLoadBalanceBottleneckSharedBudget](simulations/experiments/experimentLoadBalanceBottleneckSharedBudget/README.md) | Uses the same burst scenario and divides a fixed 100 Mb/s budget among the shared paths. |
+| [Earlier two-path suite](#earlier-two-path-suite) | Four older benchmarks covering responsiveness, loss and RTT differences. Their numbering belongs to the older suite. |
+
+The repository also includes an [unloaded LEO ping baseline](simulations/experiments/experimentLeoPing/README.md), a [saved-route viewer](simulations/experiments/experimentLeoView/README.md), and three small IDE cases.
+
+| IDE case | Setup |
+| --- | --- |
+| [ExperimentTest](simulations/experiments/experimentTest/omnetpp.ini) | One two-subflow connection on a dumbbell for checking individual controllers. |
+| [ExperimentTestBug](simulations/experiments/experimentTestBug/README.md) | Reproduces connection-level head-of-line blocking around loss and competition on a third subflow. |
+| [ExperimentTestLoadBalance](simulations/experiments/experimentTestLoadBalance/omnetpp.ini) | Three two-subflow connections run for 100 s, with a UDP burst on A's private path from 30 to 60 s. Includes Delta with and without Alpha weighting. |
+
 ## LEO path availability
 
 Build the release `mporbExperiments` library, then run from
@@ -99,6 +121,28 @@ with demand for half the bin and divides each pair's delivered bytes by its
 observed time with demand. Experiment 6 also plots goodput by group and TCP
 payload on Red's added path over time.
 
+### Diagnosing a stalled workload run
+
+To retry the static 20 Mb/s LeoCC case, choose a diagnostics directory on the
+Mac's internal drive. Run from `simulations/pythonScripts`.
+
+```sh
+python3 runEvaluationWorkload.py --experiments 1 --variants static --values 20 --protocols LeoCCUncoupled --trials 1 --cores 1 --step simulate --stall-diagnostics "$HOME/mporb-workload-stalls"
+```
+
+The runner prints the new directory for the attempt. `simulator.log` gets this
+attempt's console output. `case.json` records the configuration fingerprint and
+staged result paths. `progress.jsonl` records the last OMNeT++ event, simulated
+time, process state and CPU time every five seconds. After about 30 seconds
+without simulated time advancing, macOS `sample` captures the simulator's stack.
+The first stall and the wall-clock timeout also capture recent macOS storage
+messages. `--stall-after` sets the delay before stall sampling.
+
+The simulator still runs in the existing experiment directory and writes its
+result CSVs there. The diagnostic attempt writes console output to the internal
+drive, so it can continue logging if the external log path fails. Its directory
+is unique per attempt and keeps the previous log available for comparison.
+
 ## MPOrb evaluation
 
 Run from `simulations/pythonScripts` after building the release libraries.
@@ -125,6 +169,10 @@ for uninterrupted route changes or `--experiment4-handover both` for paired runs
 | A | Underutilisation-aware additive increase | One K=2 connection. Offer 20, 40, 60, 80 or 95 Mb/s of UDP wire traffic on rank 1, ending at 60 s. Compare Delta and MPOrb on suppressed-rank recovery, unused capacity, reported U and applied boost. |
 | B | Connection-level bandwidth shuffling | Use Experiment 1's topology and capacity sweep. Compare OrbCC uncoupled, Alpha, Delta and MPOrb against the same connection-level max-min target. Record applied Delta correction and the advertised connection-rate estimate for the shuffling variants. |
 
+Experiment A asks the same recovery question as the BALIA paper's responsiveness
+test, which uses five competing single-path TCP flows on one path. Experiment A
+uses fixed-rate UDP to control the competing load. See [Peng et al., §V-B](https://arxiv.org/pdf/1308.3119#page=8).
+
 ### Numbered main benchmarks
 
 | Test | Sweep | Main measurements |
@@ -134,6 +182,7 @@ for uninterrupted route changes or `--experiment4-handover both` for paired runs
 | 3 | **RTT heterogeneity.** Inter-connection uses A=(20,20), B=(R,R). Intra-connection uses A=B=(20,R), with the long ranks on the same link. R sweeps 20–200 ms. | Goodput ratio, aggregate goodput, per-rank throughput and measured RTT, and utilisation. |
 | 4 | **Dynamic bottleneck sharing.** Every 15 s, route changes rotate exclusive use of link 1 among three connections, or redraw routes for 3, 5, 10, 15 or 20 connections. | Traffic redistribution and fairness around each change, including convergence and per-link utilisation. |
 | 5 | **Shared access-link constraints.** A and B use both 100 Mb/s core links. A's two subflows share one 20–100 Mb/s sender access link. B's shared sender access link runs at 10 Gb/s. | A and B goodput against max-min, access and core utilisation, and whether B uses spare core capacity. |
+| 6 | **Overlapping paths.** Red adds a path through both bottlenecks at 30 s. Blue already uses one separate subflow on each. | Group and aggregate goodput, link utilisation and payload on Red's added path. See the [Pareto benchmark setup](#experiment-6--shared-bottleneck-pareto-benchmark). |
 
 Experiments 1–5 compare MPOrb, OLIA, BALIA, uncoupled OrbCC,
 uncoupled LeoCC and uncoupled SaTCP. The plots label the `Omega` controller MPOrb. Each benchmark
@@ -146,7 +195,9 @@ as the equal-RTT control in each RTT configuration.
 
 ### Experiment 6 — Shared-bottleneck Pareto benchmark
 
-This is the compact OLIA Scenario B from the old `mptcpExperiments` suite.
+This is the compact version of OLIA Scenario B from the old `mptcpExperiments`
+suite. The original testbed used 15 connections per group. See [Khalili et al.,
+§3.3, Figure 3](https://conferences.sigcomm.org/co-next/2012/eproceedings/conext/p1.pdf#page=4).
 Four Blue connections use separate subflows on X (27 Mb/s) and T (36 Mb/s).
 Four Red connections start on T and add a subflow through X followed by T at
 30 s. The added Red subflows consume capacity on both serial links while

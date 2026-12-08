@@ -4,6 +4,7 @@
 import argparse
 import csv
 from collections import Counter
+from functools import partial
 import hashlib
 import json
 import math
@@ -16,6 +17,7 @@ from experiments import SIM_DIR
 from plotEvaluation import max_min_allocation
 from runEvaluation import build_matrix, interrupted, library_inputs, selected_modes, simulate
 from runExperiments import parallel
+from workloadStallDiagnostics import start_diagnostics
 
 
 ROOT = SIM_DIR / 'experiments' / 'evaluationWorkload'
@@ -124,7 +126,8 @@ def generate(root, specs, profile):
 
 
 def run_workload(job):
-    return simulate(job, workload_root=ROOT, workload_ned=NED)
+    *simulation, diagnostics = job
+    return simulate(simulation, workload_root=ROOT, workload_ned=NED, diagnostics=diagnostics)
 
 
 def main():
@@ -142,17 +145,26 @@ def main():
     parser.add_argument('--arrival-sigma', type=float, default=DEFAULT_SIGMA, help='Shape of log-normal arrival gaps')
     parser.add_argument('--spacegen-dir', type=Path, help='Use the download model from a SpaceGEN checkout')
     parser.add_argument('--step', choices=('all', 'generate', 'simulate', 'plot'), default='all')
+    parser.add_argument('--stall-diagnostics', type=Path, metavar='DIR',
+                        help='Save simulator log and stall evidence in DIR on internal storage')
+    parser.add_argument('--stall-after', type=float, default=30,
+                        help='Seconds without simulated time advancing before sampling (default: 30)')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--rerun', action='store_true')
     args = parser.parse_args()
     for value, lower, name in ((args.duration, 3, 'duration'), (args.timeout, 0, 'timeout'),
-                               (args.load, 0, 'load'), (args.arrival_sigma, 0, 'arrival-sigma')):
+                               (args.load, 0, 'load'), (args.arrival_sigma, 0, 'arrival-sigma'),
+                               (args.stall_after, 0, 'stall-after')):
         if not math.isfinite(value) or value <= lower:
             parser.error(f'--{name} must be finite and greater than {lower}')
     if args.cores < 1 or args.trials < 1:
         parser.error('--cores and --trials must be positive')
     if args.spacegen_dir and args.step == 'plot':
         parser.error('--step plot reads saved schedules and does not need --spacegen-dir')
+    if args.stall_diagnostics is not None and args.step not in ('all', 'simulate'):
+        parser.error('--stall-diagnostics requires a simulation step')
+    diagnostics = (partial(start_diagnostics, args.stall_diagnostics.resolve(), args.stall_after)
+                   if args.stall_diagnostics is not None else None)
 
     matrix = {mode: build_matrix(args, *mode) for mode in selected_modes(args)}
     matrix = {mode: specs for mode, specs in matrix.items() if specs}
@@ -184,8 +196,9 @@ def main():
                             load=args.load, offered_mbps_by_pair=offered_rates(spec, args.load))
             generate(root, specs, profile)
         if args.step in ('all', 'simulate'):
-            parallel(run_workload,
-                     [(root, spec, *inputs[spec['controller']], args.timeout, args.rerun) for spec in specs], args.cores)
+            jobs = [(root, spec, *inputs[spec['controller']], args.timeout, args.rerun, diagnostics)
+                    for spec in specs]
+            parallel(run_workload, jobs, args.cores)
         if args.step in ('all', 'plot'):
             from plotEvaluationWorkload import plot
             plot(root, SIM_DIR / 'plots' / ROOT.name / root.relative_to(ROOT), [spec['config'] for spec in specs])

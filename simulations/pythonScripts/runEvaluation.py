@@ -74,7 +74,7 @@ def library_inputs(controller):
     return binaries, signatures
 
 
-def simulate(job, *, workload_root=None, workload_ned=None):
+def simulate(job, *, workload_root=None, workload_ned=None, diagnostics=None):
     root, spec, binaries, signatures, timeout, rerun = job
     name = spec['config']
     output = root / 'results' / f'{name}.csv'
@@ -111,7 +111,10 @@ def simulate(job, *, workload_root=None, workload_ned=None):
         staged_flows.unlink(missing_ok=True)
     suite_root = workload_root if workload else ROOT
     log = SIM_DIR / 'logs' / suite_root.name / root.relative_to(suite_root) / f'{name}.log'
-    if (not logged(command(spec, binaries), root, log, timeout) or not staged.is_file() or
+    wait = None
+    if diagnostics is not None:
+        log, wait = diagnostics(root, spec, fingerprint, (staged, staged_flows))
+    if (not logged(command(spec, binaries), root, log, timeout, wait=wait) or not staged.is_file() or
             (workload and not staged_flows.is_file())):
         raise RuntimeError(f'{name} failed; inspect {log}')
     for extension in ('.vec', '.vci', '.sca'):

@@ -1,16 +1,20 @@
 import csv
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'simulations' / 'pythonScripts'))
 
 import evaluation
 import runEvaluationWorkload as workload
 from runEvaluation import build_matrix
+from runExperiments import logged
+from workloadStallDiagnostics import StallMonitor, start_diagnostics
 
 
 class WorkloadEvaluationTests(unittest.TestCase):
@@ -45,3 +49,30 @@ class WorkloadEvaluationTests(unittest.TestCase):
         self.assertEqual(workload.offered_rates(access, .85), [17, 153])
         self.assertEqual(workload.ROOT.name, 'evaluationWorkload')
         self.assertEqual(evaluation.ROOT.name, 'evaluation')
+
+    def test_stall_captures_live_process_before_timeout(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            cwd = root / 'experiment'
+            cwd.mkdir()
+            log, wait = start_diagnostics(root / 'diagnostics', .08, cwd, {'config': 'StallTest'}, 'abc', ())
+            captures = []
+
+            def capture(pid, label, storage=False):
+                os.kill(pid, 0)
+                captures.append((label, storage))
+
+            child = ('import time\n'
+                     'print("** Event #42   t=54.922   Elapsed: 2s", flush=True)\n'
+                     'time.sleep(30)\n')
+            with (patch('workloadStallDiagnostics.POLL_SECONDS', .04),
+                  patch.object(StallMonitor, 'process_state', return_value={'state': 'S'}),
+                  patch.object(StallMonitor, 'capture', side_effect=capture)):
+                self.assertFalse(logged([sys.executable, '-c', child], cwd, log, .7, wait=wait))
+
+            rows = [json.loads(line) for line in log.with_name('progress.jsonl').read_text().splitlines()]
+            self.assertIn(('stall-1', True), captures)
+            self.assertEqual(captures[-1], ('timeout', True))
+            self.assertEqual((rows[-1]['kind'], rows[-1]['event'], rows[-1]['sim_time']), ('timeout', 42, '54.922'))
+            self.assertIn('TIMEOUT', log.read_text())
+            self.assertEqual(list(cwd.iterdir()), [])
