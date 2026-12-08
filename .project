@@ -5,6 +5,7 @@
 	<projects>
 		<project>mporb</project>
 		<project>mptcp</project>
+		<project>tcpPaced</project>
 		<project>leosatellites</project>
 		<project>os3</project>
 	</projects>

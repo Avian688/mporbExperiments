@@ -2,7 +2,7 @@
 # OMNeT++/OMNEST Makefile for $(LIB_PREFIX)mporbExperiments
 #
 # This file was generated with the command:
-#  opp_makemake --make-so -f --deep -KMPORB_PROJ=../../mporb -KINET4_5_PROJ=../../inet4.5 -KMPTCP_PROJ=../../mptcp -KCUBIC_PROJ=../../cubic -KTCPPACED_PROJ=../../tcpPaced -KORBTCP_PROJ=../../orbtcp -KTCPGOODPUTAPPLICATIONS_PROJ=../../tcpGoodputApplications -KLEOSATELLITES_PROJ=../../leosatellites -KOS3_PROJ=../../os3 -I$$\(INET4_5_PROJ\)/src -I/opt/homebrew/opt/curl/include/curl -L$$\(MPORB_PROJ\)/src -L$$\(MPTCP_PROJ\)/src -L$$\(LEOSATELLITES_PROJ\)/src -L$$\(OS3_PROJ\)/src -lmporb$$\(D\) -lmptcp$$\(D\) -lleosatellites$$\(D\) -los3$$\(D\)
+#  opp_makemake --make-so -f --deep -KMPORB_PROJ=../../mporb -KINET4_5_PROJ=../../inet4.5 -KMPTCP_PROJ=../../mptcp -KCUBIC_PROJ=../../cubic -KTCPPACED_PROJ=../../tcpPaced -KORBTCP_PROJ=../../orbtcp -KTCPGOODPUTAPPLICATIONS_PROJ=../../tcpGoodputApplications -KLEOSATELLITES_PROJ=../../leosatellites -KOS3_PROJ=../../os3 -I$$\(INET4_5_PROJ\)/src -I/opt/homebrew/opt/curl/include/curl -L$$\(MPORB_PROJ\)/src -L$$\(MPTCP_PROJ\)/src -L$$\(TCPPACED_PROJ\)/src -L$$\(LEOSATELLITES_PROJ\)/src -L$$\(OS3_PROJ\)/src -lmporb$$\(D\) -lmptcp$$\(D\) -ltcpPaced$$\(D\) -lleosatellites$$\(D\) -los3$$\(D\)
 #
 
 # Name of target to be created (-o option)
@@ -18,7 +18,7 @@ INCLUDE_PATH = -I$(INET4_5_PROJ)/src -I/opt/homebrew/opt/curl/include/curl
 EXTRA_OBJS =
 
 # Additional libraries (-L, -l options)
-LIBS = $(LDFLAG_LIBPATH)$(MPORB_PROJ)/src $(LDFLAG_LIBPATH)$(MPTCP_PROJ)/src $(LDFLAG_LIBPATH)$(LEOSATELLITES_PROJ)/src $(LDFLAG_LIBPATH)$(OS3_PROJ)/src  -lmporb$(D) -lmptcp$(D) -lleosatellites$(D) -los3$(D)
+LIBS = $(LDFLAG_LIBPATH)$(MPORB_PROJ)/src $(LDFLAG_LIBPATH)$(MPTCP_PROJ)/src $(LDFLAG_LIBPATH)$(TCPPACED_PROJ)/src $(LDFLAG_LIBPATH)$(LEOSATELLITES_PROJ)/src $(LDFLAG_LIBPATH)$(OS3_PROJ)/src  -lmporb$(D) -lmptcp$(D) -ltcpPaced$(D) -lleosatellites$(D) -los3$(D)
 
 # Output directory
 PROJECT_OUTPUT_DIR = ../out
@@ -73,7 +73,7 @@ include $(CONFIGFILE)
 # Simulation kernel and user interface libraries
 OMNETPP_LIBS = -loppenvir$D $(KERNEL_LIBS) $(SYS_LIBS)
 ifneq ($(PLATFORM),win32)
-LIBS += -Wl,-rpath,$(abspath $(MPORB_PROJ)/src) -Wl,-rpath,$(abspath $(MPTCP_PROJ)/src) -Wl,-rpath,$(abspath $(LEOSATELLITES_PROJ)/src) -Wl,-rpath,$(abspath $(OS3_PROJ)/src)
+LIBS += -Wl,-rpath,$(abspath $(MPORB_PROJ)/src) -Wl,-rpath,$(abspath $(MPTCP_PROJ)/src) -Wl,-rpath,$(abspath $(TCPPACED_PROJ)/src) -Wl,-rpath,$(abspath $(LEOSATELLITES_PROJ)/src) -Wl,-rpath,$(abspath $(OS3_PROJ)/src)
 endif
 
 COPTS = $(CFLAGS) $(IMPORT_DEFINES)  $(INCLUDE_PATH) -I$(OMNETPP_INCL_DIR)
