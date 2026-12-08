@@ -128,6 +128,44 @@ when at least two trials have completed long downloads. Offered and completed
 counts are in `fct_by_size.csv`. Experiment 6 also plots goodput by group and
 TCP payload on Red's added path over time.
 
+### Experiment 2 handshake and window diagnostics
+
+From `simulations/pythonScripts`, prepare the Omega and uncoupled OrbCC
+K=3 trial-2 replays from the saved 300 s evaluation workload inputs.
+
+```sh
+python3 runEvaluationWorkloadDiagnostic.py --step prepare
+```
+
+Preparation copies the original arrivals and handovers into each dedicated
+case directory under `diagnostics/handshake-mechanisms` in the saved workload
+directory. `--source` selects a different saved workload directory.
+`--output` selects a fresh diagnostic directory.
+
+Rebuild the release libraries in this order before running the two cases.
+From the OMNeT++ root with its environment loaded, run the build command,
+then run the diagnostic command from `simulations/pythonScripts`.
+
+```sh
+for project in orbtcp mptcp mporb mporbExperiments; do
+    make -C "samples/$project" MODE=release -j25 || break
+done
+```
+
+```sh
+python3 runEvaluationWorkloadDiagnostic.py --step run --cores 2
+```
+
+Each replay starts at 0 s. The recorder traces handshakes from 250–270 s
+arrivals through 295 s. From 235–295 s, it collects committed Omega window
+updates and 100 ms sender, directional core queue and app-delivery bins.
+Retransmitted bytes count repeats of subflow TCP sequence space. An MPTCP
+reinjection on fresh subflow sequence space counts as a new subflow send.
+The summary lists the last observed component when the simulator emits no
+explicit drop or removal. Both replays must finish before the summary and
+matched-download timeline are written. Use `--step summarize` to regenerate
+them from completed traces.
+
 ### Diagnosing a stalled workload run
 
 To retry the static 20 Mb/s LeoCC case, choose a diagnostics directory on the

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "../workload/WorkloadObserver.h"
+#include "EvaluationWorkloadDiagnostics.h"
 
 #include <algorithm>
 #include <fstream>
@@ -35,6 +36,7 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
     size_t seconds = 0;
     int portBase = 0, portStride = 0;
     simsignal_t payloadSignal;
+    EvaluationWorkloadDiagnostics *diagnostics = nullptr;
 
     int numInitStages() const override { return inet::NUM_INIT_STAGES; }
 
@@ -56,6 +58,7 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
         portBase = par("portBase");
         portStride = par("portStride");
         auto *network = getParentModule();
+        diagnostics = dynamic_cast<EvaluationWorkloadDiagnostics *>(network->getSubmodule("diagnosticRecorder"));
         const int pairs = network->par("numConnections");
         const int links = network->par("bottlenecks");
         const auto *paths = check_and_cast<const cValueArray *>(network->par("paths").objectValue());
@@ -69,11 +72,13 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
         }
     }
 
-    void registerFlow(int id, int64_t bytes, simtime_t arrival, int sender, int receiver, int, int) override
+    void registerFlow(int id, int64_t bytes, simtime_t arrival, int sender, int receiver, int port, int stride) override
     {
         if (sender != receiver || receiver < 0 || receiver >= static_cast<int>(pairBytes.size()) ||
                 !flows.emplace(id, Flow{receiver, bytes, arrival}).second)
             throw cRuntimeError("Invalid or repeated evaluation workload transfer %d", id);
+        if (diagnostics)
+            diagnostics->registerFlow(id, receiver, arrival, port, stride);
     }
 
     void connectionEstablished(int id) override { flows.at(id).established = simTime(); }
@@ -87,6 +92,8 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
         const auto bin = simTime().inUnit(SIMTIME_S);
         if (bin < seconds)
             pairBytes[flow.pair][bin] += bytes;
+        if (diagnostics)
+            diagnostics->receiveBytes(id, bytes);
     }
 
     void socketFailed(int id) override

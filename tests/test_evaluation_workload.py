@@ -14,8 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'simulations' / 'py
 import evaluation
 import plotEvaluationWorkload as workload_plots
 import runEvaluationWorkload as workload
+import runEvaluationWorkloadDiagnostic as diagnostic
 from runEvaluation import build_matrix
 from runExperiments import logged
+from summarizeEvaluationWorkloadDiagnostic import focus_flow, inspect_handshakes, mechanism_summary
 from workloadStallDiagnostics import StallMonitor, start_diagnostics
 
 
@@ -51,6 +53,66 @@ class WorkloadEvaluationTests(unittest.TestCase):
         self.assertEqual(workload.offered_rates(access, .85), [17, 153])
         self.assertEqual(workload.ROOT.name, 'evaluationWorkload')
         self.assertEqual(evaluation.ROOT.name, 'evaluation')
+
+    def test_handshake_diagnostic_prepares_only_the_two_saved_cases(self):
+        args = SimpleNamespace(values=(3,), protocols=('Omega', 'OrbUncoupled', 'OLIA'), trials=2, duration=300)
+        specs = [case for case in build_matrix(args, '2', None, True) if case['trial'] == 2]
+        for spec in specs:
+            spec.update(arrivals=str(diagnostic.ARRIVALS), arrival_window_s=[2, 285], arrival_sigma=1,
+                        offered_mbps_by_pair=workload.offered_rates(spec, .85))
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            workload.generate(root, specs, workload.read_profile())
+            before = {path: (root / path).read_bytes() for path in diagnostic.INPUTS}
+            output = root / diagnostic.OUTPUT
+            diagnostic.prepare(root, output)
+            self.assertEqual({case.name for case in output.iterdir()}, set(diagnostic.CASES))
+            for name in diagnostic.CASES:
+                case = output / name
+                for relative in (diagnostic.ARRIVALS, diagnostic.SCENARIO):
+                    self.assertEqual((case / relative).read_bytes(), before[relative])
+                ini = (case / 'evaluation.ini').read_text()
+                self.assertEqual(ini.count('[Config '), 1)
+                self.assertIn(f'[Config {name}]', ini)
+                self.assertIn('sim-time-limit = 300s', ini)
+                self.assertIn('EvaluationWorkloadHandshake', ini)
+                self.assertIn(f'diagnosticRecorder.omega = {str(name.startswith("Omega")).lower()}', ini)
+                self.assertFalse((case / 'trace').exists())
+            self.assertEqual({path: (root / path).read_bytes() for path in diagnostic.INPUTS}, before)
+            with self.assertRaises(FileExistsError):
+                diagnostic.prepare(root, output)
+
+    def test_handshake_diagnostic_distinguishes_explicit_drops_and_missing_receives(self):
+        sent = dict(pair='0', rank='1', direction='forward', phase='SYN', flow_id='9', packet_tree_id='42',
+                    event='sent', time_s='255.1')
+        dropped = dict(sent, event='dropped', time_s='255.101')
+        retry = dict(sent, event='syn_timer', time_s='258.1', packet_tree_id='', phase='')
+        sent_again = dict(sent, time_s='258.1', packet_tree_id='43')
+        link_sent = dict(sent_again, event='link_sent', time_s='258.101')
+        inferred_loss = dict(sent, flow_id='12', packet_tree_id='44')
+        counters, failures = inspect_handshakes([sent, dropped, retry, sent_again, link_sent, inferred_loss])
+        self.assertEqual(counters[('0', '1', 'forward')], dict(sent=3, timers=1, explicit=1, unconfirmed=2))
+        self.assertEqual([explicit for _, _, explicit in failures], [True, False, False])
+        omega = {'9': dict(arrival_s='255.1', established_s='258.15'),
+                 '12': dict(arrival_s='255.1', established_s='-1')}
+        uncoupled = {'9': dict(arrival_s='255.1', established_s='255.15')}
+        self.assertEqual(focus_flow(omega, uncoupled, failures, [retry]), '9')
+
+    def test_window_diagnostic_totals_use_applied_bytes(self):
+        with TemporaryDirectory() as directory:
+            trace = Path(directory)
+            (trace / 'sender_bins.csv').write_text('flow_id,pair,rank,start_s,sent_bytes,retransmitted_bytes\n'
+                                                   '7,1,2,254.9,2400,1200\n')
+            (trace / 'window_updates.csv').write_text(
+                'flow_id,time_s,pair,rank,link,cwnd_limited,fair_share_mbps,alpha_removed_bytes,omega_added_bytes,'
+                'delta_applied_bytes,delta_pending_bytes,cwnd_before_bytes,cwnd_after_bytes,delta_no_grant_echoes,'
+                'delta_budget_clipped_grants\n'
+                '7,254.93,1,2,2,1,33,100,30,10,10,5000,5040,2,1\n'
+                '7,254.95,1,1,1,1,33,100,30,-125,-200,5000,4905,1,0\n')
+            report = '\n'.join(mechanism_summary(trace, 255.01))
+            for text in ('Alpha removed 200', 'Omega restored 60', 'rank 1 lost 125',
+                         'removed 100 bytes of growth in 1', '1 commits clipped', 'boost added 30 bytes'):
+                self.assertIn(text, report)
 
     def test_fairness_and_long_flow_goodput_from_saved_results(self):
         from matplotlib.axes import Axes

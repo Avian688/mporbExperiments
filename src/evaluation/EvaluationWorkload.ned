@@ -35,6 +35,20 @@ network EvaluationWorkloadDumbbell extends EvaluationDumbbell
         workloadMetrics: EvaluationWorkloadMetrics;
 }
 
+simple EvaluationWorkloadDiagnostics
+{
+    parameters:
+        @class(mporbexperiments::EvaluationWorkloadDiagnostics);
+        string outputDirectory;
+        bool omega;
+}
+
+network EvaluationWorkloadHandshake extends EvaluationWorkloadDumbbell
+{
+    submodules:
+        diagnosticRecorder: EvaluationWorkloadDiagnostics;
+}
+
 network EvaluationWorkloadPareto extends EvaluationPareto
 {
     submodules:
