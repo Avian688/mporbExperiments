@@ -244,12 +244,13 @@ def summarize(output, case_names):
     print(f'Wrote diagnostics summary to {output / "summary.md"}')
 
 
-def summarize_bypass(output, case_names, boost_threshold=0.75):
+def summarize_bypass(output, case_names, boost_threshold=0.75, *, scheduler_mode=None):
     """Compare the same downloads and ranks over [32, 38) seconds."""
     bins = range(320, 380)
     seconds = len(bins) / 10
+    scheduler_line = f'Scheduler mode: `{scheduler_mode}`. ' if scheduler_mode else ''
     report = ['# Experiment 2 bypass diagnostic', '',
-              f'K=5, trial 3. Omega boost gate: U < {boost_threshold:g}. Rates cover 32–38 s. '
+              f'K=5, trial 3. Omega boost gate: U < {boost_threshold:g}. {scheduler_line}Rates cover 32–38 s. '
               'New sender payload counts first transmissions. '
               'Earlier sends are tracked to exclude repeats.', '',
               '| Case | B+C new payload sent toward link 1 (Mb/s) | B+C new bypass payload (Mb/s) | A app goodput (Mb/s) | '

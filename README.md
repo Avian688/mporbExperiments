@@ -206,6 +206,18 @@ This uses the same arrivals, scenario, capture and comparison windows. It
 writes to `diagnostics/bypass-V5-Run3-38s-boost095`. The existing `bypass` replay
 uses the default `0.75` gate.
 
+To compare the utilization-aware scheduler against `bypass-boost`, rebuild
+`mptcp`, `mporb` and `mporbExperiments`, then run:
+
+```sh
+python3 runEvaluationWorkloadDiagnostic.py --case bypass-boost-scheduler --step prepare && \
+python3 runEvaluationWorkloadDiagnostic.py --case bypass-boost-scheduler --step run --cores 1
+```
+
+This runs `OmegaBoost095UtilizationScheduler_V5_Run3` with the `0.95` boost gate
+and the same saved inputs, capture and summary metrics. Results go under
+`diagnostics/bypass-V5-Run3-38s-boost095-scheduler` in the saved workload directory.
+
 ### Diagnosing a stalled workload run
 
 To retry the static 20 Mb/s LeoCC case, choose a diagnostics directory on the

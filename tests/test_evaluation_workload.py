@@ -129,6 +129,22 @@ class WorkloadEvaluationTests(unittest.TestCase):
             override = '**.tcp.omegaBoostThreshold = 0.95\n'
             self.assertEqual(boosted_ini.count(override), 1)
             self.assertEqual(boosted_ini.replace(override, ''), baseline_ini)
+
+            scheduler_replay = diagnostic.BYPASS_BOOST_SCHEDULER
+            scheduled_name = 'OmegaBoost095UtilizationScheduler_V5_Run3'
+            self.assertEqual(scheduler_replay.cases, (scheduled_name,))
+            self.assertEqual(scheduler_replay.source_case(scheduled_name), name)
+            scheduler_output = root / scheduler_replay.output
+            diagnostic.prepare(root, scheduler_output, scheduler_replay)
+            self.assertEqual({case.name for case in scheduler_output.iterdir()}, {scheduled_name})
+            scheduled = scheduler_output / scheduled_name
+            for relative in (arrivals, scenario):
+                self.assertEqual((scheduled / relative).read_bytes(), (boosted / relative).read_bytes())
+            scheduler_override = '**.schedulerMode = "utilizationAware"\n'
+            scheduler_ini = (scheduled / ini).read_text()
+            self.assertIn(f'[Config {scheduled_name}]\n{scheduler_override}', scheduler_ini)
+            self.assertIn(f'results/{scheduled_name}.staged.flows.csv', scheduler_ini)
+            self.assertEqual(scheduler_ini.replace(scheduler_override, '').replace(scheduled_name, name), boosted_ini)
             self.assertEqual({path: (root / path).read_bytes() for path in replay.inputs}, saved)
 
     def test_bypass_summary_matches_the_same_download_and_comparison_bin(self):
@@ -167,9 +183,13 @@ class WorkloadEvaluationTests(unittest.TestCase):
             self.assertEqual(opportunities[1]['delta_applied_bytes'], '')
             self.assertIn('| Omega_V5_Run3 | 0.40 | 0.24 | 8.00 | 100.00 | 72.00 |',
                           (output / 'summary.md').read_text())
-            summarize_bypass(output, diagnostic.BYPASS_BOOST.cases, boost_threshold=0.95)
+            replay = diagnostic.BYPASS_BOOST_SCHEDULER
+            (output / case_names[0]).rename(output / replay.cases[0])
+            summarize_bypass(output, replay.cases, boost_threshold=0.95, scheduler_mode=replay.scheduler_mode)
             summary = (output / 'summary.md').read_text()
             self.assertIn('Omega boost gate: U < 0.95', summary)
+            self.assertIn('Scheduler mode: `utilizationAware`', summary)
+            self.assertIn(f'| {replay.cases[0]} | 0.40 | 0.24 | 8.00 | 100.00 | 72.00 |', summary)
             self.assertIn('0 of 1 committed updates reported U ≥ 0.95', summary)
             with (output / 'bypass_opportunities.csv').open() as stream:
                 omega_opportunity, = csv.DictReader(stream)

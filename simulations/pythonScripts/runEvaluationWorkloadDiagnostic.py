@@ -33,6 +33,8 @@ class Replay:
     timeout: int
     record_handshake: bool
     omega_boost_threshold: float | None = None
+    scheduler_mode: str | None = None
+    omega_label: str = 'Omega'
 
     @property
     def stem(self):
@@ -40,8 +42,11 @@ class Replay:
 
     @property
     def cases(self):
-        omega = f'Omega_{self.stem}'
+        omega = f'{self.omega_label}_{self.stem}'
         return (omega, f'OrbUncoupled_{self.stem}') if self.omega_boost_threshold is None else (omega,)
+
+    def source_case(self, name):
+        return f'Omega_{self.stem}' if name == self.cases[0] else name
 
     @property
     def inputs(self):
@@ -51,7 +56,10 @@ class Replay:
 HANDSHAKE = Replay(3, 2, 300, 235, 295, Path('diagnostics/handshake-mechanisms'), 7200, True)
 BYPASS = Replay(5, 3, 38, 30, 38, Path('diagnostics/bypass-V5-Run3-38s'), 600, False)
 BYPASS_BOOST = replace(BYPASS, output=Path('diagnostics/bypass-V5-Run3-38s-boost095'), omega_boost_threshold=0.95)
-REPLAYS = {'handshake': HANDSHAKE, 'bypass': BYPASS, 'bypass-boost': BYPASS_BOOST}
+BYPASS_BOOST_SCHEDULER = replace(BYPASS_BOOST, output=Path('diagnostics/bypass-V5-Run3-38s-boost095-scheduler'),
+                                 scheduler_mode='utilizationAware', omega_label='OmegaBoost095UtilizationScheduler')
+REPLAYS = {'handshake': HANDSHAKE, 'bypass': BYPASS, 'bypass-boost': BYPASS_BOOST,
+           'bypass-boost-scheduler': BYPASS_BOOST_SCHEDULER}
 
 
 def sha256(path):
@@ -78,9 +86,10 @@ def configuration(ini, name, replay):
     sections = re.split(r'(?m)^\[([^\]\n]+)\][ \t]*\r?\n', ini)
     sections_by_name = dict(zip(sections[1::2], sections[2::2]))
     general = sections_by_name.get('General')
-    original = sections_by_name.get(f'Config {name}')
+    source_name = replay.source_case(name)
+    original = sections_by_name.get(f'Config {source_name}')
     if general is None or original is None:
-        raise ValueError(f'Saved evaluation.ini is missing General or {name}')
+        raise ValueError(f'Saved evaluation.ini is missing General or {source_name}')
     duration = r'(?m)^(sim-time-limit[ \t]*=[ \t]*)300s([ \t]*)$'
     if len(re.findall(duration, original)) != 1:
         raise ValueError(f'{name} must use the original 300 s duration')
@@ -90,8 +99,13 @@ def configuration(ini, name, replay):
         raise ValueError(f'{name} must use EvaluationWorkloadDumbbell')
     if replay.stop != 300:
         traced = re.sub(duration, rf'\g<1>{replay.stop}s\2', traced)
+    if name != source_name:
+        traced = traced.replace(f'"results/{source_name}.staged.', f'"results/{name}.staged.')
     if replay.omega_boost_threshold is not None:
         traced = f'{traced.rstrip()}\n**.tcp.omegaBoostThreshold = {replay.omega_boost_threshold:g}\n'
+    if replay.scheduler_mode is not None:
+        # First matching parameter assignment wins, including any saved settings in this section.
+        traced = f'**.schedulerMode = "{replay.scheduler_mode}"\n{traced}'
     return (f'{sections[0]}[General]\n{general}[Config {name}]\n{traced.rstrip()}\n'
             '*.diagnosticRecorder.outputDirectory = "trace"\n'
             f'*.diagnosticRecorder.omega = {str(name == replay.cases[0]).lower()}\n'
@@ -112,12 +126,13 @@ def prepare(source, output, replay=HANDSHAKE):
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=output.parent) as temporary:
         staging = Path(temporary) / 'replay'
         for name in replay.cases:
-            case = matrix.get(name, {})
+            source_name = replay.source_case(name)
+            case = matrix.get(source_name, {})
             expected = dict(experiment='2', value=replay.k, trial=replay.trial, duration=300, handover=True,
-                            paths=[[0], list(range(replay.k)), list(range(replay.k))], controller=name.split('_', 1)[0],
+                            paths=[[0], list(range(replay.k)), list(range(replay.k))], controller=source_name.split('_', 1)[0],
                             arrivals=str(arrivals), scenario=str(scenario))
             if any(case.get(key) != value for key, value in expected.items()):
-                raise ValueError(f'{source / "matrix.json"} has no matching specification for {name}')
+                raise ValueError(f'{source / "matrix.json"} has no matching specification for {source_name}')
             directory = staging / name
             (directory / 'results').mkdir(parents=True)
             for relative in (arrivals, scenario):
@@ -138,7 +153,7 @@ def run_case(job):
     directory, name, binaries, timeout, replay = job
     with (directory / 'started').open('x'):
         pass
-    config = {'config': name, 'controller': name.split('_', 1)[0]}
+    config = {'config': name, 'controller': replay.source_case(name).split('_', 1)[0]}
     if not logged(command(config, binaries), directory, directory / 'simulation.log', timeout):
         raise RuntimeError(f'{name} failed. See {directory / "simulation.log"}')
     expected = ['sender_bins.csv', 'queue_bins.csv', 'delivery_bins.csv']
@@ -165,7 +180,7 @@ def run(output, cores, timeout, replay):
             continue
         if (directory / 'started').exists():
             raise FileExistsError(f'{name} already started. Prepare a fresh --output to retain its diagnostics.')
-        binaries, _ = library_inputs(name.split('_', 1)[0])
+        binaries, _ = library_inputs(replay.source_case(name).split('_', 1)[0])
         jobs.append((directory, name, binaries, timeout, replay))
     if jobs:
         parallel(run_case, jobs, cores)
@@ -175,7 +190,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--step', choices=('prepare', 'run', 'summarize'), default='prepare')
     parser.add_argument('--case', choices=REPLAYS, default='handshake',
-                        help='Use bypass-boost for the Omega-only replay with U < 0.95')
+                        help='Use bypass-boost or bypass-boost-scheduler for the Omega-only replay with U < 0.95')
     parser.add_argument('--source', type=Path, default=SOURCE, help='Saved workload matrix directory')
     parser.add_argument('--output', type=Path, help='Diagnostic directory, defaults to a case-specific directory under --source/diagnostics')
     parser.add_argument('--cores', type=int, choices=(1, 2), default=2)
@@ -198,7 +213,7 @@ def main():
                 summarize(output, replay.cases)
             else:
                 threshold = 0.75 if replay.omega_boost_threshold is None else replay.omega_boost_threshold
-                summarize_bypass(output, replay.cases, threshold)
+                summarize_bypass(output, replay.cases, threshold, scheduler_mode=replay.scheduler_mode)
     except (OSError, RuntimeError, ValueError, ElementTree.ParseError) as error:
         parser.exit(1, f'{error}\n')
 
