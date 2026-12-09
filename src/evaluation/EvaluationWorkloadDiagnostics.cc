@@ -218,6 +218,7 @@ struct EvaluationWorkloadDiagnostics::Capture {
     cModule *network;
     bool omega;
     bool recordHandshake;
+    bool recordAllPairs;
     bool active = false;
     SimTime captureStart, captureEnd, binStart;
     std::string expectedSchedulerMode, selectedSchedulerMode;
@@ -235,9 +236,10 @@ struct EvaluationWorkloadDiagnostics::Capture {
     std::array<uint64_t, 3> delivered{};
     std::ofstream packets, windows, senders, queues, apps, scheduler;
 
-    Capture(cModule *network, const std::string& directory, bool omega, bool recordHandshake,
+    Capture(cModule *network, const std::string& directory, bool omega, bool recordHandshake, bool recordAllPairs,
             SimTime start, SimTime end, const std::string& expectedMode) :
-        network(network), omega(omega), recordHandshake(recordHandshake), captureStart(start), captureEnd(end),
+        network(network), omega(omega), recordHandshake(recordHandshake), recordAllPairs(recordAllPairs),
+        captureStart(start), captureEnd(end),
         binStart(start), expectedSchedulerMode(expectedMode)
     {
         const std::filesystem::path path(directory);
@@ -291,7 +293,7 @@ struct EvaluationWorkloadDiagnostics::Capture {
         }
     }
 
-    bool tracePair(int pair) const { return recordHandshake || pair > 0; }
+    bool tracePair(int pair) const { return recordHandshake || recordAllPairs || pair > 0; }
 
     void observePayload(cComponent *source, const Packet& packet)
     {
@@ -565,14 +567,16 @@ void EvaluationWorkloadDiagnostics::initialize()
         throw cRuntimeError("Invalid workload diagnostic time window");
     auto *network = getParentModule();
     capture = std::make_unique<Capture>(network, par("outputDirectory").stdstringValue(), par("omega").boolValue(),
-            par("recordHandshake").boolValue(), start, end, par("expectedSchedulerMode").stdstringValue());
+            par("recordHandshake").boolValue(), par("recordAllPairs").boolValue(), start, end,
+            par("expectedSchedulerMode").stdstringValue());
     if (!capture->expectedSchedulerMode.empty())
         network->subscribe(schedulerSelectedSignal, this);
-    // Remember B/C's original DSNs before capture so later reinjections do
+    // Remember the traced senders' original DSNs before capture so later reinjections do
     // not inflate the first-transmission counts in the short replay.
     if (!capture->recordHandshake)
-        for (int pair : {1, 2})
-            network->getSubmodule("client", pair)->subscribe(packetReceivedFromUpperSignal, this);
+        for (int pair : {0, 1, 2})
+            if (capture->tracePair(pair))
+                network->getSubmodule("client", pair)->subscribe(packetReceivedFromUpperSignal, this);
     tick = new cMessage("diagnostic-bin");
     tick->setSchedulingPriority(std::numeric_limits<short>::min());
     scheduleAt(start, tick);

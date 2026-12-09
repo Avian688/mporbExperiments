@@ -236,7 +236,16 @@ def config_lines(spec, controller, *, workload=False):
     if pareto:
         lines.append(f'*.configurator.config = xmldoc("{PARETO_ROUTES}")')
     if workload:
+        capture = spec.get('mechanism_capture_s')
         network = 'EvaluationWorkloadPareto' if pareto else 'EvaluationWorkloadDumbbell'
+        if capture:
+            network = 'EvaluationWorkloadHandshake'
+            start, end = capture
+            lines += [f'*.diagnosticRecorder.outputDirectory = "trace/{name}"',
+                      '*.diagnosticRecorder.omega = true', '*.diagnosticRecorder.recordHandshake = false',
+                      '*.diagnosticRecorder.recordAllPairs = true',
+                      f'*.diagnosticRecorder.captureStart = {start:g}s', f'*.diagnosticRecorder.captureEnd = {end:g}s',
+                      f'**.tcp.omegaBoostThreshold = {spec["omega_boost_threshold"]:g}']
         stride = max(map(len, paths)) + 1
         lines += [f'network = mporbexperiments.evaluation.{network}', '*.recorder.enabled = false',
                   '**.tcp.independentAppConnections = true', f'*.workloadMetrics.portStride = {stride}',
@@ -263,7 +272,10 @@ def config_lines(spec, controller, *, workload=False):
             lines += [f'{queue}.typename = "{queue_type if side == "left" else drop_queue}"',
                       f'{queue}.packetCapacity = {packets}']
             if shuffle and side == 'left':
-                lines += [f'{queue}.deltaShuffleFraction = 0.05', f'{queue}.deltaShuffleInterval = 0s']
+                fraction = spec.get('delta_shuffle_fraction', 0.05)
+                lines += [f'{queue}.deltaShuffleFraction = {fraction:g}', f'{queue}.deltaShuffleInterval = 0s']
+                if 'delta_shuffle_threshold' in spec:
+                    lines.append(f'{queue}.deltaShuffleThreshold = {spec["delta_shuffle_threshold"]:g}')
     if experiment == '5':
         # Size the constrained access queue with the same one-BDP rule as the core.
         packets = math.ceil(spec['access_mbps'][0] * 1000 * reference_rtt / (8 * MSS))

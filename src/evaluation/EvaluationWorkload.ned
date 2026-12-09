@@ -44,6 +44,7 @@ simple EvaluationWorkloadDiagnostics
         double captureStart @unit(s) = default(235s);
         double captureEnd @unit(s) = default(295s);
         bool recordHandshake = default(true);
+        bool recordAllPairs = default(false);
         string expectedSchedulerMode = default("");
 }
 

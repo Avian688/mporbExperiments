@@ -222,6 +222,30 @@ directory. The replay checks that each actual scheduler is cwnd-bounded
 counts per 100 ms, including redirects from B/C rank 1. The runner requires this
 trace before it accepts a completed replay.
 
+### Omega mechanism sweep
+
+Run from `simulations/pythonScripts` after rebuilding `mporb` and `mporbExperiments`:
+
+```sh
+python3 runEvaluationMechanismSweep.py --step all --cores 4
+```
+
+The sweep uses the static Experiment 1 topology with 40/100/100 Mb/s links,
+50 ms base RTTs and no handovers. The same trial-1 SpaceGEN download schedule
+offers 80 Mb/s per endpoint pair from 2 to 34.2 s. Each run stops at 38 s.
+One Omega baseline uses a 5% shuffle fraction and `0.75` for both thresholds.
+Eleven further configurations vary one setting each. The shuffle fraction
+changes both the correction coefficient and the separate per-sign round budgets.
+The boost uses `U < threshold` and the shuffle gate uses `U > threshold`.
+
+Outputs go under `simulations/experiments/evaluationMechanismSweep/experiment1-V40-38s/`.
+The diagnostic CSVs under `trace/` cover 8–38 s and include committed window
+updates, per-flow and per-rank sender bins, core queues and application delivery.
+`summary.csv`, `per_rank.csv` and `per_link.csv` compare 10–34 s. The FCT and
+completion counts use the full arrival schedule, with unfinished downloads counted
+separately. Use `--step prepare` for inputs only or `--step summarize` to recreate
+the comparisons from saved results.
+
 ### Diagnosing a stalled workload run
 
 To retry the static 20 Mb/s LeoCC case, choose a diagnostics directory on the
