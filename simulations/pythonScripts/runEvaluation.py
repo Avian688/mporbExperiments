@@ -147,9 +147,12 @@ def main():
     parser.add_argument('--duration', type=float, default=DURATION)
     parser.add_argument('--timeout', type=float, default=7200, help='Wall-clock seconds per simulation')
     parser.add_argument('--step', choices=('all', 'generate', 'simulate', 'plot'), default='all')
+    parser.add_argument('--legacy-results', action='store_true', help='Plot results saved before the Omega defaults changed')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--rerun', action='store_true')
     args = parser.parse_args()
+    if args.legacy_results and args.step != 'plot':
+        parser.error('--legacy-results requires --step plot')
     if args.trials < 1 or args.cores < 1 or not math.isfinite(args.duration) or args.duration <= 2:
         parser.error('Use positive trials and cores and a duration above 2 s')
     if not math.isfinite(args.timeout) or args.timeout <= 0:
@@ -171,7 +174,7 @@ def main():
     for (experiment, variant, handover), matrix in matrices.items():
         if not matrix:
             continue
-        root = directory(experiment, variant, handover, args.duration)
+        root = directory(experiment, variant, handover, args.duration, legacy_results=args.legacy_results)
         print(f'Experiment {experiment} ({root.parent.name}): {len(matrix)} runs, {root}', flush=True)
         if args.dry_run:
             for spec in matrix:

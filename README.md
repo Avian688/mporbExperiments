@@ -203,8 +203,8 @@ python3 runEvaluationWorkloadDiagnostic.py --case bypass-boost --step run --core
 ```
 
 This uses the same arrivals, scenario, capture and comparison windows. It
-writes to `diagnostics/bypass-V5-Run3-38s-boost095`. The existing `bypass` replay
-uses the default `0.75` gate.
+writes to `diagnostics/bypass-V5-Run3-38s-boost095`. The `bypass` replay pins
+the historical `0.75` gate and uses the saved queue settings.
 
 To compare the utilization-aware scheduler against `bypass-boost`, rebuild
 `mptcp`, `mporb` and `mporbExperiments`, then run:
@@ -443,9 +443,17 @@ each connection's goodput by its own feasible share first. R_fair divides
 the population standard deviation by the sum of the connection rates,
 and figures show `1 − R_fair`. All-idle bins are excluded from fairness.
 
-Inputs, results, logs and figures use
-`evaluation/experimentX/<mode>/<duration>s/` beneath their respective
-simulation directories, with `clean` for A/B and `handover` for 2 and 5.
+The numbered Omega benchmarks use 10% Delta shuffling, a shuffle gate of
+`U > 0.75` and a boost gate of `U < 0.95`, with the `defaultCwnd` scheduler.
+The shared-link Omega variant in Experiment 6 uses the same settings as Omega.
+Experiments A and B pin the historical 5% shuffle fraction and `0.75` gates.
+
+Inputs, results, logs and figures for new runs use
+`evaluation/omega-shuffle10-boost095/experimentX/<mode>/<duration>s/` beneath
+their respective simulation directories. The workload runner uses the same
+layout under `evaluationWorkload`, followed by `load<load>-sigma<sigma>/`.
+Use `--step plot --legacy-results` with either runner to plot results in the
+original directories. A/B use `clean` and Experiments 2 and 5 use `handover`.
 Experiments 1, 3 and 4 include the variant in `<mode>`. The two Experiment 1
 variants use `static-handover` and `dynamic-handover`. The new matrix requires
 fresh endpoint CSVs. Combined figures also have standalone PDF panels.

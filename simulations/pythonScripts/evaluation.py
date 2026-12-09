@@ -9,6 +9,7 @@ from experiments import MSS, PROTOCOLS as ORIGINAL_PROTOCOLS, SIM_DIR, general, 
 
 
 ROOT = SIM_DIR / 'experiments' / 'evaluation'
+OMEGA_PROFILE = 'omega-shuffle10-boost095'
 NED = SIM_DIR.parent / 'src' / 'evaluation' / 'EvaluationDumbbell.ned'
 PARETO_NED = NED.with_name('EvaluationPareto.ned')
 # Reuse the OrbCC figure palette across the numbered and mechanism plots.
@@ -49,11 +50,12 @@ def uses_handover(experiment):
     return experiment not in MECHANISMS and experiment != '6'
 
 
-def directory(experiment, variant, handover, duration):
+def directory(experiment, variant, handover, duration, *, legacy_results=False):
     mode = 'handover' if handover else 'clean'
     if variant:
         mode = f'{variant}-handover' if handover else variant
-    return ROOT / f'experiment{experiment}' / mode / f'{duration:g}s'
+    root = ROOT if legacy_results else ROOT / OMEGA_PROFILE
+    return root / f'experiment{experiment}' / mode / f'{duration:g}s'
 
 
 def fair_rates(k):
@@ -218,6 +220,11 @@ def config_lines(spec, controller, *, workload=False):
         raise ValueError('OmegaNonEdgeDisjoint is only available in Experiment 6')
     paths, rtts = spec['paths'], spec['rtts']
     window_updates = spec.get('mechanism_window_updates', False)
+    capture = spec.get('mechanism_capture_s') if workload else None
+    omega = controller in ('Omega', 'OmegaNonEdgeDisjoint')
+    tuned_omega = omega and experiment not in MECHANISMS
+    boost_threshold = spec.get('omega_boost_threshold', 0.95 if tuned_omega else 0.75)
+    boost_assignment = f'**.tcp.omegaBoostThreshold = {boost_threshold:g}'
     layout = [] if pareto else [f'*.routed = {"true" if experiment in ("4", "5") else "false"}',
                                f'*.accessMbps = {json.dumps(spec["access_mbps"])}',
                                f'*.rankSlots = {max(map(len, paths))}']
@@ -235,12 +242,12 @@ def config_lines(spec, controller, *, workload=False):
              f'*.scenarioManager.script = xmldoc("{spec["scenario"]}")',
              f'**.tcp.typename = "{tcp}"', f'**.tcp.tcpAlgorithmClass = "{algorithm}"']
     if window_updates:
-        lines += ['*.recorder.recordWindowUpdates = true',
-                  f'**.tcp.omegaBoostThreshold = {spec["omega_boost_threshold"]:g}']
+        lines.append('*.recorder.recordWindowUpdates = true')
+        if omega:
+            lines.append(boost_assignment)
     if pareto:
         lines.append(f'*.configurator.config = xmldoc("{PARETO_ROUTES}")')
     if workload:
-        capture = spec.get('mechanism_capture_s')
         network = 'EvaluationWorkloadPareto' if pareto else 'EvaluationWorkloadDumbbell'
         if capture:
             network = 'EvaluationWorkloadHandshake'
@@ -248,8 +255,9 @@ def config_lines(spec, controller, *, workload=False):
             lines += [f'*.diagnosticRecorder.outputDirectory = "trace/{name}"',
                       '*.diagnosticRecorder.omega = true', '*.diagnosticRecorder.recordHandshake = false',
                       '*.diagnosticRecorder.recordAllPairs = true',
-                      f'*.diagnosticRecorder.captureStart = {start:g}s', f'*.diagnosticRecorder.captureEnd = {end:g}s',
-                      f'**.tcp.omegaBoostThreshold = {spec["omega_boost_threshold"]:g}']
+                      f'*.diagnosticRecorder.captureStart = {start:g}s', f'*.diagnosticRecorder.captureEnd = {end:g}s']
+            if omega and not window_updates:
+                lines.append(boost_assignment)
         stride = max(map(len, paths)) + 1
         lines += [f'network = mporbexperiments.evaluation.{network}', '*.recorder.enabled = false',
                   '**.tcp.independentAppConnections = true', f'*.workloadMetrics.portStride = {stride}',
@@ -257,13 +265,19 @@ def config_lines(spec, controller, *, workload=False):
                   f'*.workloadMetrics.binFile = "results/{name}.staged.csv"']
     elif pareto:
         lines.insert(len(lines) - 1, 'network = mporbexperiments.evaluation.EvaluationPareto')
+    if omega and not (window_updates or capture):
+        lines.append(boost_assignment)
     leocc = controller == 'LeoCCUncoupled'
     if leocc:
         lines += ['**.tcp.subflowAlgorithmClass = "LeoccFlavour"', f'**.tcp.initialSsthresh = {4000 * MSS}']
     if controller == 'SaTCPUncoupled':
         lines += ['**.tcp.subflowAlgorithmClass = "SatcpFlavour"',
                   f'**.tcp.scenario = xmldoc("{spec["scenario"]}")']
-    shuffle = controller in ('Delta', 'Omega', 'OmegaNonEdgeDisjoint')
+    shuffle = controller == 'Delta' or omega
+    shuffle_fraction = '0.10' if tuned_omega else '0.05'
+    if 'delta_shuffle_fraction' in spec:
+        shuffle_fraction = f'{spec["delta_shuffle_fraction"]:g}'
+    shuffle_threshold = spec.get('delta_shuffle_threshold', 0.75)
     drop_queue = 'LeoccQueue' if leocc else 'DropTailQueue'
     queue_type = 'MpOrbDeltaQueue' if shuffle else ('PintQueue' if controller in ('Alpha', 'OrbUncoupled') else drop_queue)
     path_rtts = [rtt for connection in rtts[:spec['foreground']] for rtt in connection]
@@ -276,10 +290,8 @@ def config_lines(spec, controller, *, workload=False):
             lines += [f'{queue}.typename = "{queue_type if side == "left" else drop_queue}"',
                       f'{queue}.packetCapacity = {packets}']
             if shuffle and side == 'left':
-                fraction = spec.get('delta_shuffle_fraction', 0.05)
-                lines += [f'{queue}.deltaShuffleFraction = {fraction:g}', f'{queue}.deltaShuffleInterval = 0s']
-                if 'delta_shuffle_threshold' in spec:
-                    lines.append(f'{queue}.deltaShuffleThreshold = {spec["delta_shuffle_threshold"]:g}')
+                lines += [f'{queue}.deltaShuffleFraction = {shuffle_fraction}', f'{queue}.deltaShuffleInterval = 0s',
+                          f'{queue}.deltaShuffleThreshold = {shuffle_threshold:g}']
     if experiment == '5':
         # Size the constrained access queue with the same one-BDP rule as the core.
         packets = math.ceil(spec['access_mbps'][0] * 1000 * reference_rtt / (8 * MSS))

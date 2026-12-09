@@ -101,8 +101,10 @@ def configuration(ini, name, replay, *, trace_directory='trace', record_all_pair
         traced = re.sub(duration, rf'\g<1>{replay.stop}s\2', traced)
     if name != source_name:
         traced = traced.replace(f'"results/{source_name}.staged.', f'"results/{name}.staged.')
-    if replay.omega_boost_threshold is not None:
-        traced = f'**.tcp.omegaBoostThreshold = {replay.omega_boost_threshold:g}\n{traced}'
+    if name == replay.cases[0]:
+        threshold = replay.omega_boost_threshold if replay.omega_boost_threshold is not None else 0.75
+        traced = re.sub(r'(?m)^\*\*\.tcp\.omegaBoostThreshold[ \t]*=.*\n', '', traced)
+        traced = f'**.tcp.omegaBoostThreshold = {threshold:g}\n{traced}'
     scheduler_check = ''
     if replay.scheduler_mode is not None:
         # First matching parameter assignment wins, including any saved settings in this section.

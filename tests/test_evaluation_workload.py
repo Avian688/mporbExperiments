@@ -26,6 +26,24 @@ from workloadStallDiagnostics import StallMonitor, start_diagnostics
 
 
 class WorkloadEvaluationTests(unittest.TestCase):
+    def test_omega_defaults_and_output_paths(self):
+        for experiment, variant, value in (('1', 'static', 40), ('2', None, 5), ('6', None, 4), ('B', None, 40)):
+            handover = evaluation.uses_handover(experiment)
+            fraction, boost = ('0.05', '0.75') if experiment == 'B' else ('0.10', '0.95')
+            args = SimpleNamespace(values=(value,), protocols=('Omega', 'OmegaNonEdgeDisjoint'), trials=1, duration=300)
+            for spec in build_matrix(args, experiment, variant, handover):
+                spec['arrivals'] = f'arrivals/V{value}_Run1.csv'
+                for use_workload in (False, True):
+                    lines = evaluation.config_lines(spec, spec['controller'], workload=use_workload)
+                    config = '\n'.join(evaluation.base_config() + lines)
+                    self.assertIn('**.schedulerMode = "defaultCwnd"', config)
+                    self.assertIn(f'**.tcp.omegaBoostThreshold = {boost}', config)
+                    self.assertEqual(config.count(f'.deltaShuffleFraction = {fraction}\n'), len(spec['capacities']))
+                    self.assertEqual(config.count('.deltaShuffleThreshold = 0.75\n'), len(spec['capacities']))
+            current = evaluation.directory(experiment, variant, handover, 300)
+            previous = evaluation.directory(experiment, variant, handover, 300, legacy_results=True)
+            self.assertEqual(current, evaluation.ROOT / 'omega-shuffle10-boost095' / previous.relative_to(evaluation.ROOT))
+
     def test_mechanism_sweep_changes_one_setting_per_case(self):
         baseline, *variants = mechanism_sweep.cases()
         self.assertEqual(len(variants), 11)
@@ -164,6 +182,10 @@ class WorkloadEvaluationTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             workload.generate(root, specs, workload.read_profile())
+            # Recreate an INI saved before the boost gate was explicit and the default shuffle changed.
+            saved_ini = (root / ini).read_text().replace('**.tcp.omegaBoostThreshold = 0.95\n', '').replace(
+                '.deltaShuffleFraction = 0.10\n', '.deltaShuffleFraction = 0.05\n')
+            (root / ini).write_text(saved_ini)
             saved = {path: (root / path).read_bytes() for path in replay.inputs}
             with (root / arrivals).open() as stream:
                 self.assertTrue(any(34.2 <= float(row['start_s']) < 38 for row in csv.DictReader(stream)))
@@ -180,6 +202,10 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 self.assertIn('*.diagnosticRecorder.recordHandshake = false', config)
                 actual = config.split(f'[Config {name}]\n', 1)[1].split('*.diagnosticRecorder.', 1)[0].rstrip()
                 original = saved[ini].decode().split(f'[Config {name}]\n', 1)[1].split('[Config ', 1)[0].rstrip()
+                if name == replay.cases[0]:
+                    self.assertIn('**.tcp.omegaBoostThreshold = 0.75\n', actual)
+                    self.assertEqual(actual.count('.deltaShuffleFraction = 0.05\n'), replay.k)
+                    actual = actual.replace('**.tcp.omegaBoostThreshold = 0.75\n', '')
                 self.assertEqual(actual.replace('sim-time-limit = 38s', 'sim-time-limit = 300s')
                                        .replace('EvaluationWorkloadHandshake', 'EvaluationWorkloadDumbbell'), original)
                 self.assertFalse((case / 'trace').exists())
@@ -193,11 +219,10 @@ class WorkloadEvaluationTests(unittest.TestCase):
             for relative in (arrivals, scenario):
                 self.assertEqual((boosted / relative).read_bytes(), saved[relative])
             baseline_ini = (output / name / ini).read_text()
-            self.assertNotIn('omegaBoostThreshold', baseline_ini)
             boosted_ini = (boosted / ini).read_text()
             override = '**.tcp.omegaBoostThreshold = 0.95\n'
             self.assertEqual(boosted_ini.count(override), 1)
-            self.assertEqual(boosted_ini.replace(override, ''), baseline_ini)
+            self.assertEqual(boosted_ini.replace(override, '**.tcp.omegaBoostThreshold = 0.75\n'), baseline_ini)
 
             scheduler_replay = diagnostic.BYPASS_BOOST_SCHEDULER
             scheduled_name = 'OmegaBoost095UtilizationScheduler_V5_Run3'

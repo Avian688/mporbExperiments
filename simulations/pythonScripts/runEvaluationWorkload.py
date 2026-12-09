@@ -145,6 +145,7 @@ def main():
     parser.add_argument('--arrival-sigma', type=float, default=DEFAULT_SIGMA, help='Shape of log-normal arrival gaps')
     parser.add_argument('--spacegen-dir', type=Path, help='Use the download model from a SpaceGEN checkout')
     parser.add_argument('--step', choices=('all', 'generate', 'simulate', 'plot'), default='all')
+    parser.add_argument('--legacy-results', action='store_true', help='Plot results saved before the Omega defaults changed')
     parser.add_argument('--stall-diagnostics', type=Path, metavar='DIR',
                         help='Save simulator log and stall evidence in DIR on internal storage')
     parser.add_argument('--stall-after', type=float, default=30,
@@ -152,6 +153,8 @@ def main():
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--rerun', action='store_true')
     args = parser.parse_args()
+    if args.legacy_results and args.step != 'plot':
+        parser.error('--legacy-results requires --step plot')
     for value, lower, name in ((args.duration, 3, 'duration'), (args.timeout, 0, 'timeout'),
                                (args.load, 0, 'load'), (args.arrival_sigma, 0, 'arrival-sigma'),
                                (args.stall_after, 0, 'stall-after')):
@@ -181,7 +184,8 @@ def main():
         inputs = {controller: library_inputs(controller)
                   for controller in dict.fromkeys(spec['controller'] for specs in matrix.values() for spec in specs)}
     for (experiment, variant, handover), specs in matrix.items():
-        mode = evaluation.directory(experiment, variant, handover, args.duration).relative_to(evaluation.ROOT)
+        mode = evaluation.directory(experiment, variant, handover, args.duration,
+                                    legacy_results=args.legacy_results).relative_to(evaluation.ROOT)
         root = ROOT / mode / f'load{args.load:g}-sigma{args.arrival_sigma:g}'
         print(f'Experiment {experiment}: {len(specs)} runs, {root}', flush=True)
         if args.dry_run:
