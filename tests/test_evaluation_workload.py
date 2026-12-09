@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'simulations' / 'pythonScripts'))
 
@@ -59,7 +60,18 @@ class WorkloadEvaluationTests(unittest.TestCase):
             baseline, *variants, combined = specs
             self.assertEqual(len(variants), 11)
             self.assertEqual(baseline['starts'], mechanism_sweep.cases()[0]['starts'])
-            self.assertFalse(baseline['handover'])
+            self.assertTrue(baseline['handover'])
+            events = baseline['events']
+            self.assertEqual([(event['down'], event['up']) for event in events], [(15, 15.117), (30, 30.081)])
+            self.assertEqual([(phase, start, end) for phase, start, end, _ in mechanism_sweep.long_flow_windows(baseline)],
+                             [('startup', 1, 8), ('steady_1', 10, 15), ('handover_1', 15, 21),
+                              ('steady_2', 21, 30), ('handover_2', 30, 36), ('steady_3', 36, 38)])
+            scenario = ElementTree.parse(output / baseline['scenario'])
+            interfaces = {f'{side}[{link}].ppp[0]' for side in ('left', 'right') for link in range(3)}
+            for event in events:
+                for action, time in (('crash', event['down']), ('start', event['up'])):
+                    at = scenario.find(f'./at[@t="{time}s"]')
+                    self.assertEqual({entry.attrib['module'] for entry in at.findall(action)}, interfaces)
             self.assertEqual(baseline['ideal'], [80, 80, 80])
             self.assertEqual((combined['omega_boost_threshold'], combined['delta_shuffle_fraction'],
                               combined['delta_shuffle_threshold']), (0.95, 0.10, 0.75))

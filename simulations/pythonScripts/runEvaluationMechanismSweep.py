@@ -7,6 +7,7 @@ import csv
 from dataclasses import replace
 import hashlib
 import json
+import math
 from pathlib import Path
 import shutil
 import signal
@@ -58,7 +59,7 @@ def sweep_cases(spec, suffix=''):
 
 
 def long_flow_cases():
-    spec = evaluation.scenario('1', 40, 1, DURATION, variant='static', handover=False)
+    spec = evaluation.scenario('1', 40, 1, DURATION, variant='static', handover=True)
     spec.update(controller='Omega', scenario='scenarios/V40_Run1.xml', suite=LONG_FLOWS, mechanism_window_updates=True)
     sweep = sweep_cases(spec)
     sweep.append(dict(sweep[0], config='Omega_Boost095_Shuffle10', varied_parameter='combined',
@@ -209,6 +210,25 @@ def summarize(output, specs):
     print(f'Wrote mechanism sweep comparisons to {output}')
 
 
+def long_flow_windows(spec):
+    yield 'startup', 1, CAPTURE[0], None
+    if not spec['events']:
+        yield 'steady', *COMPARISON, None
+        return
+
+    start = COMPARISON[0]
+    for index, event in enumerate(spec['events'], 1):
+        down = event['down']
+        if start < down:
+            yield f'steady_{index}', start, down, None
+        # Match the normal evaluation's five-second settling period and
+        # round up so the next fairness window starts on a whole second.
+        start = min(math.ceil(event['up'] + 5), spec['duration'])
+        yield f'handover_{index}', down, start, event
+    if start < spec['duration']:
+        yield f'steady_{len(spec["events"]) + 1}', start, spec['duration'], None
+
+
 def summarize_long_flows(output, specs):
     results, path_rates, links = [], [], []
     counters = ('window_commits', 'boost_proposals', 'omega_applied_updates', 'omega_applied_bytes',
@@ -221,8 +241,11 @@ def summarize_long_flows(output, specs):
             raise ValueError(f'{name} has no completed run')
         trace = read_run(output, spec)
         seconds = one_second_rates(trace)
-        for phase, (start, end) in (('startup', (1, CAPTURE[0])), ('steady', COMPARISON)):
+        run_commits = 0
+        for phase, start, end, event in long_flow_windows(spec):
             labels = dict(config=name, phase=phase, start_s=start, end_s=end)
+            if event is not None:
+                labels.update(forwarding_resumed_s=event['up'], outage_ms=round(1000 * (event['up'] - event['down']), 6))
             in_window = (trace.start >= start) & (trace.end <= end)
             rates = window_average(trace, trace.apps, start, end)
             jain, ratio, r_fair = fairness(seconds[start:end])
@@ -234,8 +257,7 @@ def summarize_long_flows(output, specs):
                 path_rates.append(dict(**labels, pair=PAIRS[pair], rank=rank, link=spec['paths'][pair][rank - 1] + 1,
                                        tcp_payload_rx_mbps=window_average(trace, fields['rx_mbps'], start, end),
                                        mean_rtt_ms=1e3 * window_average(trace, fields['rtt_s'], start, end), **commits))
-            if not totals['window_commits']:
-                raise ValueError(f'{name} recorded no window commits during {phase}')
+            run_commits += totals['window_commits']
             for link, (rate, capacity) in enumerate(zip(wire, spec['capacities']), 1):
                 drops = trace.counters[f'link_{link}_drop_packets'][in_window].sum()
                 links.append(dict(**labels, link=link, wire_mbps=rate, utilization=rate / capacity, drops=int(drops)))
@@ -244,6 +266,8 @@ def summarize_long_flows(output, specs):
                                 total_goodput_mbps=rates.sum(), core_utilization=wire.sum() / sum(spec['capacities']),
                                 jain=finite_mean(jain), r_fair=1 - finite_mean(r_fair), goodput_ratio=finite_mean(ratio),
                                 allocation_error_pct=allocation_error(rates, spec['ideal']), **totals))
+        if not run_commits:
+            raise ValueError(f'{name} recorded no window commits')
     for name, table in (('summary', results), ('per_rank', path_rates), ('per_link', links)):
         write_csv(output / f'{name}.csv', table)
     print(f'Wrote long-flow mechanism sweep comparisons to {output}')
@@ -268,7 +292,8 @@ def main():
         parser.error('--suite long-flows requires --experiment 1')
     default_output = OUTPUTS[args.experiment]
     if args.suite != DEFAULT_SUITE:
-        default_output = default_output.with_name(f'{default_output.name}-{args.suite}')
+        suffix = f'{LONG_FLOWS}-handover' if args.suite == LONG_FLOWS else args.suite
+        default_output = default_output.with_name(f'{default_output.name}-{suffix}')
     output = args.output.resolve() if args.output is not None else default_output
     source = args.source.resolve() if args.experiment == '2' else None
     try:

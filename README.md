@@ -284,15 +284,17 @@ python3 runEvaluationMechanismSweep.py --experiment 1 --suite long-flows --step 
 
 All 13 runs use the native evaluation session and sink apps, fixed 50 ms base
 RTTs, the 40/100/100 Mb/s topology, `defaultCwnd`, staggered trial-1 starts,
-and a 38 s stop. Handovers are disabled. There is one baseline, eleven
+and a 38 s stop. All cases share hard handovers at 15 s and 30 s, with outages
+of 117 ms and 81 ms from the standard trial-1 schedule. There is one baseline, eleven
 one-parameter variants, and one combined case with a `0.95` boost gate, a
 `0.75` shuffle gate and 10% shuffling.
 
-Results go under `experiment1-V40-38s-long-flows/` in the mechanism-sweep
+Results go under `experiment1-V40-38s-long-flows-handover/` in the mechanism-sweep
 directory. The 100 ms counters include goodput, per-rank received payload and
 RTT, core utilization and drops, and committed Omega/Delta activity. The
-summary separates startup (1–8 s) from steady state (10–34 s), including
-fairness and deviation from the feasible 80/80/80 Mb/s allocation. Use
+summary separates startup (1–8 s), handover and recovery (15–21 s and 30–36 s),
+and steady periods (10–15 s, 21–30 s, and 36–38 s). It includes fairness and
+deviation from the feasible 80/80/80 Mb/s allocation. Use
 `--step run` with the same suite to resume.
 
 ### Diagnosing a stalled workload run
