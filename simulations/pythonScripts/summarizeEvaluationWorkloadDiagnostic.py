@@ -244,13 +244,25 @@ def summarize(output, case_names):
     print(f'Wrote diagnostics summary to {output / "summary.md"}')
 
 
+def read_scheduler_trace(trace, expected_mode, start=30, end=38):
+    path = trace / 'scheduler.csv'
+    if not path.is_file():
+        raise ValueError(f'{path} is missing. The scheduler must be verified by the simulator. Rebuild and prepare a fresh replay.')
+    bins = list(rows(path))
+    expected_windows = [(Decimal(tick) / 10, Decimal(tick + 1) / 10) for tick in range(start * 10, end * 10)]
+    if [(Decimal(row['start_s']), Decimal(row['end_s'])) for row in bins] != expected_windows:
+        raise ValueError(f'{path} does not cover the full scheduler capture window')
+    if any(row['selected_mode'] != expected_mode or int(row['verified_schedulers']) <= 0 for row in bins):
+        raise ValueError(f'{path} did not verify the active {expected_mode} scheduler for every bin')
+    return bins
+
+
 def summarize_bypass(output, case_names, boost_threshold=0.75, *, scheduler_mode=None):
     """Compare the same downloads and ranks over [32, 38) seconds."""
     bins = range(320, 380)
     seconds = len(bins) / 10
-    scheduler_line = f'Scheduler mode: `{scheduler_mode}`. ' if scheduler_mode else ''
     report = ['# Experiment 2 bypass diagnostic', '',
-              f'K=5, trial 3. Omega boost gate: U < {boost_threshold:g}. {scheduler_line}Rates cover 32–38 s. '
+              f'K=5, trial 3. Omega boost gate: U < {boost_threshold:g}. Rates cover 32–38 s. '
               'New sender payload counts first transmissions. '
               'Earlier sends are tracked to exclude repeats.', '',
               '| Case | B+C new payload sent toward link 1 (Mb/s) | B+C new bypass payload (Mb/s) | A app goodput (Mb/s) | '
@@ -273,6 +285,17 @@ def summarize_bypass(output, case_names, boost_threshold=0.75, *, scheduler_mode
         if not (directory / 'completed').is_file():
             raise RuntimeError(f'{name} has no completed diagnostic replay')
         trace = directory / 'trace'
+        if scheduler_mode is not None:
+            scheduler_bins = read_scheduler_trace(trace, scheduler_mode)
+            compared = [row for row in scheduler_bins if bin_index(row['start_s']) in bins]
+            total_redirects = sum(int(row['redirects']) for row in scheduler_bins)
+            redirects = sum(int(row['redirects']) for row in compared)
+            bytes_redirected = sum(int(row['redirected_bytes']) for row in compared)
+            rank1 = sum(int(row['bc_rank1_redirects']) for row in compared)
+            findings.append(f'- {name} verified `{scheduler_bins[-1]["selected_mode"]}` at runtime for '
+                            f'{int(scheduler_bins[-1]["verified_schedulers"]):,} scheduler instances. '
+                            f'It redirected {total_redirects:,} segment assignments in 30–38 s. In 32–38 s it redirected '
+                            f'{redirects:,} assignments ({bytes_redirected:,} bytes), including {rank1:,} from B/C rank 1.')
         forward = {(bin_index(row['start_s']), int(row['link'])): row
                    for row in rows(trace / 'queue_bins.csv') if row['direction'] == 'forward'}
         delivery = {bin_index(row['start_s']): int(row['delivered_bytes'])

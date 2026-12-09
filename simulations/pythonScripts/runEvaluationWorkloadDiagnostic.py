@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 
 from runEvaluation import command, interrupted, library_inputs
 from runExperiments import SIM_DIR, logged, parallel
-from summarizeEvaluationWorkloadDiagnostic import summarize, summarize_bypass
+from summarizeEvaluationWorkloadDiagnostic import read_scheduler_trace, summarize, summarize_bypass
 
 
 SOURCE = SIM_DIR / 'experiments/evaluationWorkload/experiment2/handover/300s/load0.85-sigma1'
@@ -56,7 +56,7 @@ class Replay:
 HANDSHAKE = Replay(3, 2, 300, 235, 295, Path('diagnostics/handshake-mechanisms'), 7200, True)
 BYPASS = Replay(5, 3, 38, 30, 38, Path('diagnostics/bypass-V5-Run3-38s'), 600, False)
 BYPASS_BOOST = replace(BYPASS, output=Path('diagnostics/bypass-V5-Run3-38s-boost095'), omega_boost_threshold=0.95)
-BYPASS_BOOST_SCHEDULER = replace(BYPASS_BOOST, output=Path('diagnostics/bypass-V5-Run3-38s-boost095-scheduler'),
+BYPASS_BOOST_SCHEDULER = replace(BYPASS_BOOST, output=Path('diagnostics/bypass-V5-Run3-38s-boost095-scheduler-verified'),
                                  scheduler_mode='utilizationAware', omega_label='OmegaBoost095UtilizationScheduler')
 REPLAYS = {'handshake': HANDSHAKE, 'bypass': BYPASS, 'bypass-boost': BYPASS_BOOST,
            'bypass-boost-scheduler': BYPASS_BOOST_SCHEDULER}
@@ -103,15 +103,18 @@ def configuration(ini, name, replay):
         traced = traced.replace(f'"results/{source_name}.staged.', f'"results/{name}.staged.')
     if replay.omega_boost_threshold is not None:
         traced = f'{traced.rstrip()}\n**.tcp.omegaBoostThreshold = {replay.omega_boost_threshold:g}\n'
+    scheduler_check = ''
     if replay.scheduler_mode is not None:
         # First matching parameter assignment wins, including any saved settings in this section.
         traced = f'**.schedulerMode = "{replay.scheduler_mode}"\n{traced}'
+        scheduler_check = f'*.diagnosticRecorder.expectedSchedulerMode = "{replay.scheduler_mode}"\n'
     return (f'{sections[0]}[General]\n{general}[Config {name}]\n{traced.rstrip()}\n'
             '*.diagnosticRecorder.outputDirectory = "trace"\n'
             f'*.diagnosticRecorder.omega = {str(name == replay.cases[0]).lower()}\n'
             f'*.diagnosticRecorder.captureStart = {replay.capture_start}s\n'
             f'*.diagnosticRecorder.captureEnd = {replay.capture_end}s\n'
-            f'*.diagnosticRecorder.recordHandshake = {str(replay.record_handshake).lower()}\n')
+            f'*.diagnosticRecorder.recordHandshake = {str(replay.record_handshake).lower()}\n'
+            f'{scheduler_check}')
 
 
 def prepare(source, output, replay=HANDSHAKE):
@@ -165,6 +168,8 @@ def run_case(job):
                  directory / 'results' / f'{name}.staged.flows.csv']:
         if not file.is_file() or file.stat().st_size == 0:
             raise RuntimeError(f'{name} did not write {file}')
+    if replay.scheduler_mode is not None:
+        read_scheduler_trace(directory / 'trace', replay.scheduler_mode, replay.capture_start, replay.capture_end)
     (directory / 'completed').touch(exist_ok=False)
     return name
 

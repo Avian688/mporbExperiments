@@ -17,7 +17,9 @@ import runEvaluationWorkload as workload
 import runEvaluationWorkloadDiagnostic as diagnostic
 from runEvaluation import build_matrix
 from runExperiments import logged
-from summarizeEvaluationWorkloadDiagnostic import focus_flow, inspect_handshakes, mechanism_summary, summarize_bypass, write_csv
+from summarizeEvaluationWorkloadDiagnostic import (
+    focus_flow, inspect_handshakes, mechanism_summary, read_scheduler_trace, summarize_bypass, write_csv,
+)
 from workloadStallDiagnostics import StallMonitor, start_diagnostics
 
 
@@ -141,10 +143,13 @@ class WorkloadEvaluationTests(unittest.TestCase):
             for relative in (arrivals, scenario):
                 self.assertEqual((scheduled / relative).read_bytes(), (boosted / relative).read_bytes())
             scheduler_override = '**.schedulerMode = "utilizationAware"\n'
+            scheduler_verification = '*.diagnosticRecorder.expectedSchedulerMode = "utilizationAware"\n'
             scheduler_ini = (scheduled / ini).read_text()
             self.assertIn(f'[Config {scheduled_name}]\n{scheduler_override}', scheduler_ini)
             self.assertIn(f'results/{scheduled_name}.staged.flows.csv', scheduler_ini)
-            self.assertEqual(scheduler_ini.replace(scheduler_override, '').replace(scheduled_name, name), boosted_ini)
+            self.assertIn(scheduler_verification, scheduler_ini)
+            self.assertEqual(scheduler_ini.replace(scheduler_override, '').replace(scheduler_verification, '')
+                             .replace(scheduled_name, name), boosted_ini)
             self.assertEqual({path: (root / path).read_bytes() for path in replay.inputs}, saved)
 
     def test_bypass_summary_matches_the_same_download_and_comparison_bin(self):
@@ -185,10 +190,23 @@ class WorkloadEvaluationTests(unittest.TestCase):
                           (output / 'summary.md').read_text())
             replay = diagnostic.BYPASS_BOOST_SCHEDULER
             (output / case_names[0]).rename(output / replay.cases[0])
+            trace = output / replay.cases[0] / 'trace'
+            with self.assertRaisesRegex(ValueError, 'scheduler.csv is missing'):
+                read_scheduler_trace(trace, replay.scheduler_mode)
+            scheduler_columns = ('start_s', 'end_s', 'selected_mode', 'verified_schedulers',
+                                 'redirects', 'redirected_bytes', 'bc_rank1_redirects')
+            write_csv(trace / 'scheduler.csv', scheduler_columns,
+                      ((tick / 10, (tick + 1) / 10, 'default', 5, 0, 0, 0) for tick in range(300, 380)))
+            with self.assertRaisesRegex(ValueError, 'did not verify the active utilizationAware'):
+                read_scheduler_trace(trace, replay.scheduler_mode)
+            write_csv(trace / 'scheduler.csv', scheduler_columns,
+                      ((tick / 10, (tick + 1) / 10, replay.scheduler_mode, 5, 2, 2400, 1) for tick in range(300, 380)))
             summarize_bypass(output, replay.cases, boost_threshold=0.95, scheduler_mode=replay.scheduler_mode)
             summary = (output / 'summary.md').read_text()
             self.assertIn('Omega boost gate: U < 0.95', summary)
-            self.assertIn('Scheduler mode: `utilizationAware`', summary)
+            self.assertIn('verified `utilizationAware` at runtime for 5 scheduler instances', summary)
+            self.assertIn('redirected 160 segment assignments in 30–38 s', summary)
+            self.assertIn('redirected 120 assignments (144,000 bytes), including 60 from B/C rank 1', summary)
             self.assertIn(f'| {replay.cases[0]} | 0.40 | 0.24 | 8.00 | 100.00 | 72.00 |', summary)
             self.assertIn('0 of 1 committed updates reported U ≥ 0.95', summary)
             with (output / 'bypass_opportunities.csv').open() as stream:

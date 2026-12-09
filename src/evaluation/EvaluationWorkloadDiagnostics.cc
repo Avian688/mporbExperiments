@@ -2,6 +2,7 @@
 #include "EvaluationWorkloadDiagnostics.h"
 
 #include "../../../mporb/src/transportlayer/tcp/flavours/MpOrbSemiCoupledAlpha.h"
+#include "../../../mporb/src/transportlayer/tcp/MpOrbUtilizationScheduler.h"
 #include "../../../mptcp/src/transportlayer/tcp/SubflowConnection.h"
 #include "../../../mptcp/src/transportlayer/tcp/MpTcpConnection.h"
 #include "../../../tcpPaced/src/transportlayer/tcp/flavours/TcpPacedFamily.h"
@@ -43,6 +44,8 @@ const simsignal_t stateSignal = cComponent::registerSignal("mpTcpDiagnosticState
 const simsignal_t synTimerSignal = cComponent::registerSignal("mpTcpDiagnosticSynTimer");
 const simsignal_t sentSignal = cComponent::registerSignal("mpTcpDiagnosticPayloadBytes");
 const simsignal_t retransmitSignal = cComponent::registerSignal("mpTcpDiagnosticRetransmitBytes");
+const simsignal_t schedulerSelectedSignal = cComponent::registerSignal("mpTcpSchedulerSelected");
+const simsignal_t schedulerRedirectSignal = cComponent::registerSignal("mpOrbSchedulerRedirect");
 
 struct Endpoint {
     int pair;
@@ -217,6 +220,8 @@ struct EvaluationWorkloadDiagnostics::Capture {
     bool recordHandshake;
     bool active = false;
     SimTime captureStart, captureEnd, binStart;
+    std::string expectedSchedulerMode, selectedSchedulerMode;
+    uint64_t verifiedSchedulers = 0, redirects = 0, redirectedBytes = 0, bcRank1Redirects = 0;
     std::map<std::pair<int, int>, Flow> flowsByPort;
     std::unordered_map<int, int> pairsByFlow;
     std::unordered_map<uint32_t, Endpoint> endpoints;
@@ -228,11 +233,12 @@ struct EvaluationWorkloadDiagnostics::Capture {
     std::unordered_map<int, QueueBin> queueBins;
     std::unordered_map<int, int> coreInterfaces;
     std::array<uint64_t, 3> delivered{};
-    std::ofstream packets, windows, senders, queues, apps;
+    std::ofstream packets, windows, senders, queues, apps, scheduler;
 
     Capture(cModule *network, const std::string& directory, bool omega, bool recordHandshake,
-            SimTime start, SimTime end) :
-        network(network), omega(omega), recordHandshake(recordHandshake), captureStart(start), captureEnd(end), binStart(start)
+            SimTime start, SimTime end, const std::string& expectedMode) :
+        network(network), omega(omega), recordHandshake(recordHandshake), captureStart(start), captureEnd(end),
+        binStart(start), expectedSchedulerMode(expectedMode)
     {
         const std::filesystem::path path(directory);
         std::filesystem::create_directories(path);
@@ -247,6 +253,9 @@ struct EvaluationWorkloadDiagnostics::Capture {
                 "end_packets,peak_packets,limit_packets,end_bytes,peak_bytes,limit_bytes,drops,dropped_bytes,removed_packets") +
                 (recordHandshake ? "" : ",wire_bytes"));
         openCsv(apps, path / "delivery_bins.csv", "start_s,end_s,pair,delivered_bytes");
+        if (!expectedSchedulerMode.empty())
+            openCsv(scheduler, path / "scheduler.csv",
+                    "start_s,end_s,selected_mode,verified_schedulers,redirects,redirected_bytes,bc_rank1_redirects");
         if (omega)
             openCsv(windows, path / "window_updates.csv", "time_s,flow_id,pair,rank,link,bottleneck_id,bottleneck,"
                     "u,echoed_pint_hop_id,echoed_pint_u,fair_share_mbps,rtt_s,srtt_s,pint_ai_bytes,alpha_ai_bytes,alpha_removed_bytes,omega_candidate_bytes,"
@@ -394,6 +403,11 @@ struct EvaluationWorkloadDiagnostics::Capture {
             apps << binStart << ',' << end << ',' << pair << ',' << delivered[pair] << '\n';
         delivered.fill(0);
         rankBins.clear();
+        if (scheduler.is_open()) {
+            scheduler << binStart << ',' << end << ',' << selectedSchedulerMode << ',' << verifiedSchedulers
+                      << ',' << redirects << ',' << redirectedBytes << ',' << bcRank1Redirects << '\n';
+            redirects = redirectedBytes = bcRank1Redirects = 0;
+        }
         binStart = end;
     }
 
@@ -551,7 +565,9 @@ void EvaluationWorkloadDiagnostics::initialize()
         throw cRuntimeError("Invalid workload diagnostic time window");
     auto *network = getParentModule();
     capture = std::make_unique<Capture>(network, par("outputDirectory").stdstringValue(), par("omega").boolValue(),
-            par("recordHandshake").boolValue(), start, end);
+            par("recordHandshake").boolValue(), start, end, par("expectedSchedulerMode").stdstringValue());
+    if (!capture->expectedSchedulerMode.empty())
+        network->subscribe(schedulerSelectedSignal, this);
     // Remember B/C's original DSNs before capture so later reinjections do
     // not inflate the first-transmission counts in the short replay.
     if (!capture->recordHandshake)
@@ -580,6 +596,11 @@ void EvaluationWorkloadDiagnostics::handleMessage(cMessage *)
 {
     const auto now = simTime();
     if (now == capture->captureStart) {
+        if (capture->scheduler.is_open()) {
+            if (capture->verifiedSchedulers == 0)
+                throw cRuntimeError("No MPTCP scheduler selection was observed before capture. Rebuild the diagnostic libraries.");
+            getParentModule()->subscribe(schedulerRedirectSignal, this);
+        }
         for (auto signal : {stateSignal, sentSignal, retransmitSignal, Tcp::tcpConnectionAddedSignal,
                             MpOrbSemiCoupledAlpha::windowUpdateSignal, packetPushStartedSignal, packetPushEndedSignal,
                             packetPulledSignal, packetRemovedSignal, packetDroppedSignal, packetSentToLowerSignal})
@@ -605,6 +626,13 @@ void EvaluationWorkloadDiagnostics::receiveSignal(cComponent *source, simsignal_
     if (!subflow)
         return;
     const auto identity = capture->connection(*subflow);
+    if (signal == schedulerRedirectSignal) {
+        ++capture->redirects;
+        capture->redirectedBytes += value;
+        if (identity && identity->forward && identity->flow->pair > 0 && identity->rank == 1)
+            ++capture->bcRank1Redirects;
+        return;
+    }
     if (!identity || identity->rank == 0)
         return;
     if (signal == stateSignal)
@@ -627,6 +655,20 @@ void EvaluationWorkloadDiagnostics::receiveSignal(cComponent *source, simsignal_
             capture->packets << ',' << TcpConnection::stateName(subflow->getFsmState()) << ',' << value;
         capture->packets << '\n';
     }
+}
+
+void EvaluationWorkloadDiagnostics::receiveSignal(cComponent *source, simsignal_t signal, const char *mode, cObject *)
+{
+    if (signal != schedulerSelectedSignal)
+        return;
+    auto& scheduler = check_and_cast<MpTcpConnection *>(source)->getPacketScheduler();
+    if (capture->expectedSchedulerMode != mode || !scheduler.usesCwndBoundedScheduling() ||
+            dynamic_cast<const MpOrbUtilizationScheduler *>(&scheduler) == nullptr)
+        throw cRuntimeError("Expected cwnd-bounded %s, but %s selected %s. Rebuild mptcp, mporb and mporbExperiments.",
+                capture->expectedSchedulerMode.c_str(), source->getFullPath().c_str(), mode);
+    capture->selectedSchedulerMode = mode;
+    if (capture->verifiedSchedulers++ == 0)
+        EV_INFO << "Verified active replay scheduler " << mode << " (cwnd-bounded)\n";
 }
 
 void EvaluationWorkloadDiagnostics::receiveSignal(cComponent *source, simsignal_t signal, cObject *value, cObject *details)
@@ -673,7 +715,8 @@ void EvaluationWorkloadDiagnostics::receiveSignal(cComponent *source, simsignal_
 void EvaluationWorkloadDiagnostics::finish()
 {
     unsubscribeAll();
-    for (auto *file : {&capture->packets, &capture->senders, &capture->queues, &capture->apps, &capture->windows}) {
+    for (auto *file : {&capture->packets, &capture->senders, &capture->queues, &capture->apps, &capture->windows,
+                       &capture->scheduler}) {
         if (file->is_open()) {
             file->close();
             if (!*file)

@@ -25,6 +25,7 @@ class EvaluationWorkloadDiagnostics : public omnetpp::cSimpleModule, public omne
     void handleMessage(omnetpp::cMessage *message) override;
     void finish() override;
     using cListener::receiveSignal;
+    void receiveSignal(omnetpp::cComponent *, omnetpp::simsignal_t, const char *, omnetpp::cObject *) override;
     void receiveSignal(omnetpp::cComponent *, omnetpp::simsignal_t, omnetpp::intval_t, omnetpp::cObject *) override;
     void receiveSignal(omnetpp::cComponent *, omnetpp::simsignal_t, omnetpp::cObject *, omnetpp::cObject *) override;
 };

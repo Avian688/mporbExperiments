@@ -216,7 +216,11 @@ python3 runEvaluationWorkloadDiagnostic.py --case bypass-boost-scheduler --step 
 
 This runs `OmegaBoost095UtilizationScheduler_V5_Run3` with the `0.95` boost gate
 and the same saved inputs, capture and summary metrics. Results go under
-`diagnostics/bypass-V5-Run3-38s-boost095-scheduler` in the saved workload directory.
+`diagnostics/bypass-V5-Run3-38s-boost095-scheduler-verified` in the saved workload
+directory. The replay checks that each actual scheduler is cwnd-bounded
+`utilizationAware`. `trace/scheduler.csv` records the verified mode and redirect
+counts per 100 ms, including redirects from B/C rank 1. The runner requires this
+trace before it accepts a completed replay.
 
 ### Diagnosing a stalled workload run
 
