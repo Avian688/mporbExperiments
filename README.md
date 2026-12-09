@@ -246,6 +246,24 @@ completion counts use the full arrival schedule, with unfinished downloads count
 separately. Use `--step prepare` for inputs only or `--step summarize` to recreate
 the comparisons from saved results.
 
+The same 12 settings can replay Experiment 2, K=5, trial 3:
+
+```sh
+python3 runEvaluationMechanismSweep.py --experiment 2 --step all --cores 4
+```
+
+This copies the saved 300 s `V5_Run3` arrivals and handover scenario. The
+default source is the workload directory used by `--case bypass` and can be
+set with `--source`. The replay keeps the saved scheduler and stops at 38 s.
+It captures all three pairs from 30–38 s and compares rates and mechanism
+activity over 32–38 s. `summary.csv` also reports how much fresh B/C payload
+went to link 1 and to the bypasses. FCT and completion counts include only
+downloads scheduled before 38 s.
+
+Outputs go under `simulations/experiments/evaluationMechanismSweep/experiment2-V5-Run3-38s/`.
+Use `--experiment 2 --step run` to resume an interrupted sweep from its
+prepared inputs.
+
 ### Diagnosing a stalled workload run
 
 To retry the static 20 Mb/s LeoCC case, choose a diagnostics directory on the

@@ -82,7 +82,7 @@ def check_handover(path, replay):
         raise ValueError(f'{path} does not schedule the expected 30 s handover and reconnection before 32 s')
 
 
-def configuration(ini, name, replay):
+def configuration(ini, name, replay, *, trace_directory='trace', record_all_pairs=False):
     sections = re.split(r'(?m)^\[([^\]\n]+)\][ \t]*\r?\n', ini)
     sections_by_name = dict(zip(sections[1::2], sections[2::2]))
     general = sections_by_name.get('General')
@@ -102,19 +102,32 @@ def configuration(ini, name, replay):
     if name != source_name:
         traced = traced.replace(f'"results/{source_name}.staged.', f'"results/{name}.staged.')
     if replay.omega_boost_threshold is not None:
-        traced = f'{traced.rstrip()}\n**.tcp.omegaBoostThreshold = {replay.omega_boost_threshold:g}\n'
+        traced = f'**.tcp.omegaBoostThreshold = {replay.omega_boost_threshold:g}\n{traced}'
     scheduler_check = ''
     if replay.scheduler_mode is not None:
         # First matching parameter assignment wins, including any saved settings in this section.
         traced = f'**.schedulerMode = "{replay.scheduler_mode}"\n{traced}'
         scheduler_check = f'*.diagnosticRecorder.expectedSchedulerMode = "{replay.scheduler_mode}"\n'
+    pair_capture = '*.diagnosticRecorder.recordAllPairs = true\n' if record_all_pairs else ''
     return (f'{sections[0]}[General]\n{general}[Config {name}]\n{traced.rstrip()}\n'
-            '*.diagnosticRecorder.outputDirectory = "trace"\n'
+            f'*.diagnosticRecorder.outputDirectory = "{trace_directory}"\n'
             f'*.diagnosticRecorder.omega = {str(name == replay.cases[0]).lower()}\n'
             f'*.diagnosticRecorder.captureStart = {replay.capture_start}s\n'
             f'*.diagnosticRecorder.captureEnd = {replay.capture_end}s\n'
             f'*.diagnosticRecorder.recordHandshake = {str(replay.record_handshake).lower()}\n'
-            f'{scheduler_check}')
+            f'{scheduler_check}{pair_capture}')
+
+
+def saved_case(source, matrix, name, replay):
+    _, arrivals, scenario = replay.inputs
+    source_name = replay.source_case(name)
+    case = matrix.get(source_name, {})
+    expected = dict(experiment='2', value=replay.k, trial=replay.trial, duration=300, handover=True,
+                    paths=[[0], list(range(replay.k)), list(range(replay.k))], controller=source_name.split('_', 1)[0],
+                    arrivals=str(arrivals), scenario=str(scenario))
+    if any(case.get(key) != value for key, value in expected.items()):
+        raise ValueError(f'{source / "matrix.json"} has no matching specification for {source_name}')
+    return case
 
 
 def prepare(source, output, replay=HANDSHAKE):
@@ -129,13 +142,7 @@ def prepare(source, output, replay=HANDSHAKE):
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=output.parent) as temporary:
         staging = Path(temporary) / 'replay'
         for name in replay.cases:
-            source_name = replay.source_case(name)
-            case = matrix.get(source_name, {})
-            expected = dict(experiment='2', value=replay.k, trial=replay.trial, duration=300, handover=True,
-                            paths=[[0], list(range(replay.k)), list(range(replay.k))], controller=source_name.split('_', 1)[0],
-                            arrivals=str(arrivals), scenario=str(scenario))
-            if any(case.get(key) != value for key, value in expected.items()):
-                raise ValueError(f'{source / "matrix.json"} has no matching specification for {source_name}')
+            saved_case(source, matrix, name, replay)
             directory = staging / name
             (directory / 'results').mkdir(parents=True)
             for relative in (arrivals, scenario):

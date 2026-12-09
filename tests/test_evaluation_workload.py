@@ -177,6 +177,31 @@ class WorkloadEvaluationTests(unittest.TestCase):
             self.assertIn(scheduler_verification, scheduler_ini)
             self.assertEqual(scheduler_ini.replace(scheduler_override, '').replace(scheduler_verification, '')
                              .replace(scheduled_name, name), boosted_ini)
+
+            sweep_output = root / 'mechanism-sweep'
+            mechanism_sweep.prepare(sweep_output, root)
+            self.assertEqual((sweep_output / arrivals).read_bytes(), saved[arrivals])
+            self.assertEqual((sweep_output / scenario).read_bytes(), saved[scenario])
+            sweep_specs = json.loads((sweep_output / 'matrix.json').read_text())
+            self.assertEqual(len(sweep_specs), 12)
+            sweep_ini = (sweep_output / ini).read_text()
+            baseline_name = 'Omega_Baseline_V5_Run3'
+            baseline_config = sweep_ini.split(f'[Config {baseline_name}]\n', 1)[1].split('[Config ', 1)[0].strip()
+            for spec in sweep_specs:
+                name = spec['config']
+                config = sweep_ini.split(f'[Config {name}]\n', 1)[1].split('[Config ', 1)[0].strip()
+                self.assertEqual(spec['duration'], 38)
+                self.assertEqual(spec['mechanism_comparison_s'], [32, 38])
+                self.assertIn('*.diagnosticRecorder.captureStart = 30s', config)
+                self.assertIn('*.diagnosticRecorder.recordAllPairs = true', config)
+                self.assertNotIn('schedulerMode', config)
+                normal = config.replace(name, baseline_name)
+                if name != baseline_name:
+                    field = dict(delta_shuffle_fraction='deltaShuffleFraction', omega_boost_threshold='omegaBoostThreshold',
+                                 delta_shuffle_threshold='deltaShuffleThreshold')[spec['varied_parameter']]
+                    normal = normal.replace(f'{field} = {spec["parameter_value"]:g}',
+                                            f'{field} = {sweep_specs[0][spec["varied_parameter"]]:g}', 1)
+                self.assertEqual(normal, baseline_config)
             self.assertEqual({path: (root / path).read_bytes() for path in replay.inputs}, saved)
 
     def test_bypass_summary_matches_the_same_download_and_comparison_bin(self):

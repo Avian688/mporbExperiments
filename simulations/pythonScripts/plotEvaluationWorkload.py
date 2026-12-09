@@ -31,6 +31,12 @@ def flow_metrics(root, spec, starts, ends):
                     size != int(expected['bytes']) or abs(arrival - float(expected['start_s'])) > 1e-9 or
                     not 0 <= actual_bytes <= size or (complete >= arrival) != (actual_bytes == size)):
                 raise ValueError(f'{name}: flow row does not match its saved arrival or completion')
+            # A short replay retains the complete arrival file. Its future
+            # downloads were registered but had no opportunity to start.
+            if arrival >= spec['duration']:
+                if actual_bytes:
+                    raise ValueError(f'{name}: delivery recorded for a download beyond the replay stop')
+                continue
             end = complete if complete >= arrival else failure if failure >= arrival else spec['duration']
             intervals[pair].append((arrival, end))
             size_and_fct.append((size, complete - arrival if complete >= arrival else np.nan))
