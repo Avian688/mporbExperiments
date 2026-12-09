@@ -41,6 +41,9 @@ simple EvaluationWorkloadDiagnostics
         @class(mporbexperiments::EvaluationWorkloadDiagnostics);
         string outputDirectory;
         bool omega;
+        double captureStart @unit(s) = default(235s);
+        double captureEnd @unit(s) = default(295s);
+        bool recordHandshake = default(true);
 }
 
 network EvaluationWorkloadHandshake extends EvaluationWorkloadDumbbell

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Prepare and replay the two Experiment 2, K=3, trial 2 diagnostic cases."""
+"""Prepare a pair of Experiment 2 diagnostic replays from saved workload inputs."""
 
 import argparse
+from dataclasses import dataclass
 from decimal import Decimal
 import hashlib
 import json
@@ -14,90 +15,130 @@ from xml.etree import ElementTree
 
 from runEvaluation import command, interrupted, library_inputs
 from runExperiments import SIM_DIR, logged, parallel
-from summarizeEvaluationWorkloadDiagnostic import summarize
+from summarizeEvaluationWorkloadDiagnostic import summarize, summarize_bypass
 
 
-CASES = ('Omega_V3_Run2', 'OrbUncoupled_V3_Run2')
-ARRIVALS = Path('arrivals/V3_Run2.csv')
-SCENARIO = Path('scenarios/V3_Run2.xml')
 SOURCE = SIM_DIR / 'experiments/evaluationWorkload/experiment2/handover/300s/load0.85-sigma1'
-OUTPUT = Path('diagnostics/handshake-mechanisms')
-INPUTS = (Path('evaluation.ini'), ARRIVALS, SCENARIO)
+INI = Path('evaluation.ini')
+
+
+@dataclass(frozen=True)
+class Replay:
+    k: int
+    trial: int
+    stop: int
+    capture_start: int
+    capture_end: int
+    output: Path
+    timeout: int
+    record_handshake: bool
+
+    @property
+    def stem(self):
+        return f'V{self.k}_Run{self.trial}'
+
+    @property
+    def cases(self):
+        return tuple(f'{controller}_{self.stem}' for controller in ('Omega', 'OrbUncoupled'))
+
+    @property
+    def inputs(self):
+        return INI, Path(f'arrivals/{self.stem}.csv'), Path(f'scenarios/{self.stem}.xml')
+
+
+HANDSHAKE = Replay(3, 2, 300, 235, 295, Path('diagnostics/handshake-mechanisms'), 7200, True)
+BYPASS = Replay(5, 3, 38, 30, 38, Path('diagnostics/bypass-V5-Run3-38s'), 600, False)
 
 
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def check_handover(path):
+def check_handover(path, replay):
     events = {Decimal(at.attrib['t'].removesuffix('s')): at for at in ElementTree.parse(path).findall('at')}
-    for time, action in ((Decimal('255'), 'crash'), (Decimal('255.053'), 'start')):
+    expected = {f'{side}[{link}].ppp[0]' for side in ('left', 'right') for link in range(replay.k)}
+
+    def has_action(time, action):
         at = events.get(time)
-        expected = {f'{side}[{link}].ppp[0]' for side in ('left', 'right') for link in range(3)}
-        if at is None or {item.attrib['module'] for item in at.findall(action)} != expected:
-            raise ValueError(f'{path} does not schedule the expected {action} at {time} s')
+        return at is not None and {item.attrib['module'] for item in at.findall(action)} == expected
+
+    if replay.record_handshake:
+        if has_action(Decimal('255'), 'crash') and has_action(Decimal('255.053'), 'start'):
+            return
+        raise ValueError(f'{path} does not schedule the expected 255–255.053 s handover')
+    if not has_action(Decimal('30'), 'crash') or not any(30 < time < 32 and has_action(time, 'start') for time in events):
+        raise ValueError(f'{path} does not schedule the expected 30 s handover and reconnection before 32 s')
 
 
-def configuration(ini, name):
+def configuration(ini, name, replay):
     sections = re.split(r'(?m)^\[([^\]\n]+)\][ \t]*\r?\n', ini)
     sections_by_name = dict(zip(sections[1::2], sections[2::2]))
     general = sections_by_name.get('General')
     original = sections_by_name.get(f'Config {name}')
     if general is None or original is None:
         raise ValueError(f'Saved evaluation.ini is missing General or {name}')
-    if not re.search(r'(?m)^sim-time-limit\s*=\s*300s\s*$', original):
+    duration = r'(?m)^(sim-time-limit[ \t]*=[ \t]*)300s([ \t]*)$'
+    if len(re.findall(duration, original)) != 1:
         raise ValueError(f'{name} must use the original 300 s duration')
     traced, replacements = re.subn(r'(?m)^(network\s*=\s*mporbexperiments\.evaluation\.)EvaluationWorkloadDumbbell[ \t]*$',
                                    r'\1EvaluationWorkloadHandshake', original)
     if replacements != 1:
         raise ValueError(f'{name} must use EvaluationWorkloadDumbbell')
+    if replay.stop != 300:
+        traced = re.sub(duration, rf'\g<1>{replay.stop}s\2', traced)
     return (f'{sections[0]}[General]\n{general}[Config {name}]\n{traced.rstrip()}\n'
             '*.diagnosticRecorder.outputDirectory = "trace"\n'
-            f'*.diagnosticRecorder.omega = {str(name == CASES[0]).lower()}\n')
+            f'*.diagnosticRecorder.omega = {str(name == replay.cases[0]).lower()}\n'
+            f'*.diagnosticRecorder.captureStart = {replay.capture_start}s\n'
+            f'*.diagnosticRecorder.captureEnd = {replay.capture_end}s\n'
+            f'*.diagnosticRecorder.recordHandshake = {str(replay.record_handshake).lower()}\n')
 
 
-def prepare(source, output):
+def prepare(source, output, replay=HANDSHAKE):
     if output.exists():
         raise FileExistsError(f'Diagnostic output already exists: {output}. Choose a fresh --output to prepare again.')
     matrix = {case['config']: case for case in json.loads((source / 'matrix.json').read_text())}
-    saved = (source / 'evaluation.ini').read_text()
-    check_handover(source / SCENARIO)
-    source_hashes = {str(relative): sha256(source / relative) for relative in INPUTS}
+    _, arrivals, scenario = replay.inputs
+    saved = (source / INI).read_text()
+    check_handover(source / scenario, replay)
+    source_hashes = {str(relative): sha256(source / relative) for relative in replay.inputs}
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=output.parent) as temporary:
         staging = Path(temporary) / 'replay'
-        for name in CASES:
+        for name in replay.cases:
             case = matrix.get(name, {})
-            expected = dict(experiment='2', value=3, trial=2, duration=300, handover=True,
-                            paths=[[0], [0, 1, 2], [0, 1, 2]], controller=name.split('_', 1)[0],
-                            arrivals=str(ARRIVALS), scenario=str(SCENARIO))
+            expected = dict(experiment='2', value=replay.k, trial=replay.trial, duration=300, handover=True,
+                            paths=[[0], list(range(replay.k)), list(range(replay.k))], controller=name.split('_', 1)[0],
+                            arrivals=str(arrivals), scenario=str(scenario))
             if any(case.get(key) != value for key, value in expected.items()):
                 raise ValueError(f'{source / "matrix.json"} has no matching specification for {name}')
             directory = staging / name
             (directory / 'results').mkdir(parents=True)
-            for relative in (ARRIVALS, SCENARIO):
+            for relative in (arrivals, scenario):
                 destination = directory / relative
                 destination.parent.mkdir()
                 shutil.copyfile(source / relative, destination)
                 if sha256(destination) != source_hashes[str(relative)]:
                     raise ValueError(f'Saved input changed while copying {relative}')
-            (directory / 'evaluation.ini').write_text(configuration(saved, name))
-            prepared = {str(relative): sha256(directory / relative) for relative in INPUTS}
+            (directory / INI).write_text(configuration(saved, name, replay))
+            prepared = {str(relative): sha256(directory / relative) for relative in replay.inputs}
             (directory / 'inputs.json').write_text(json.dumps(dict(
                 source=str(source), source_sha256=source_hashes, prepared_sha256=prepared), indent=2) + '\n')
         staging.rename(output)
-    print(f'Prepared {len(CASES)} replays in {output}')
+    print(f'Prepared {len(replay.cases)} replays in {output}')
 
 
 def run_case(job):
-    directory, name, binaries, timeout = job
+    directory, name, binaries, timeout, replay = job
     with (directory / 'started').open('x'):
         pass
     config = {'config': name, 'controller': name.split('_', 1)[0]}
     if not logged(command(config, binaries), directory, directory / 'simulation.log', timeout):
         raise RuntimeError(f'{name} failed. See {directory / "simulation.log"}')
-    expected = ['handshake.csv', 'sender_bins.csv', 'queue_bins.csv', 'delivery_bins.csv']
-    if name == CASES[0]:
+    expected = ['sender_bins.csv', 'queue_bins.csv', 'delivery_bins.csv']
+    if replay.record_handshake:
+        expected.append('handshake.csv')
+    if name == replay.cases[0]:
         expected.append('window_updates.csv')
     for file in [*(directory / 'trace' / filename for filename in expected),
                  directory / 'results' / f'{name}.staged.flows.csv']:
@@ -107,19 +148,19 @@ def run_case(job):
     return name
 
 
-def run(output, cores, timeout):
+def run(output, cores, timeout, replay):
     jobs = []
-    for name in CASES:
+    for name in replay.cases:
         directory = output / name
         manifest = json.loads((directory / 'inputs.json').read_text())
-        if any(sha256(directory / relative) != manifest['prepared_sha256'][str(relative)] for relative in INPUTS):
+        if any(sha256(directory / relative) != manifest['prepared_sha256'][str(relative)] for relative in replay.inputs):
             raise ValueError(f'Prepared input changed for {name}. Prepare a fresh --output.')
         if (directory / 'completed').exists():
             continue
         if (directory / 'started').exists():
             raise FileExistsError(f'{name} already started. Prepare a fresh --output to retain its diagnostics.')
         binaries, _ = library_inputs(name.split('_', 1)[0])
-        jobs.append((directory, name, binaries, timeout))
+        jobs.append((directory, name, binaries, timeout, replay))
     if jobs:
         parallel(run_case, jobs, cores)
 
@@ -127,24 +168,27 @@ def run(output, cores, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--step', choices=('prepare', 'run', 'summarize'), default='prepare')
+    parser.add_argument('--case', choices=('handshake', 'bypass'), default='handshake')
     parser.add_argument('--source', type=Path, default=SOURCE, help='Saved workload matrix directory')
-    parser.add_argument('--output', type=Path, help='Diagnostic directory, defaults to diagnostics/handshake-mechanisms under --source')
+    parser.add_argument('--output', type=Path, help='Diagnostic directory, defaults to a case-specific directory under --source/diagnostics')
     parser.add_argument('--cores', type=int, choices=(1, 2), default=2)
-    parser.add_argument('--sim-timeout-seconds', type=int, default=7200)
+    parser.add_argument('--sim-timeout-seconds', type=int, help='Wall-clock timeout per run, 600 s for bypass and 7200 s for handshake by default')
     args = parser.parse_args()
-    if args.sim_timeout_seconds <= 0:
+    replay = BYPASS if args.case == 'bypass' else HANDSHAKE
+    timeout = replay.timeout if args.sim_timeout_seconds is None else args.sim_timeout_seconds
+    if timeout <= 0:
         parser.error('--sim-timeout-seconds must be positive')
     source = args.source.resolve()
-    output = args.output.resolve() if args.output else source / OUTPUT
+    output = args.output.resolve() if args.output else source / replay.output
+    report = summarize if replay.record_handshake else summarize_bypass
     try:
         if args.step == 'prepare':
-            prepare(source, output)
-        elif args.step == 'run':
-            signal.signal(signal.SIGTERM, interrupted)
-            run(output, args.cores, args.sim_timeout_seconds)
-            summarize(output, CASES)
+            prepare(source, output, replay)
         else:
-            summarize(output, CASES)
+            if args.step == 'run':
+                signal.signal(signal.SIGTERM, interrupted)
+                run(output, args.cores, timeout, replay)
+            report(output, replay.cases)
     except (OSError, RuntimeError, ValueError, ElementTree.ParseError) as error:
         parser.exit(1, f'{error}\n')
 

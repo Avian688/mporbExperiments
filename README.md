@@ -166,6 +166,34 @@ explicit drop or removal. Both replays must finish before the summary and
 matched-download timeline are written. Use `--step summarize` to regenerate
 them from completed traces.
 
+### Experiment 2 short bypass diagnostic
+
+From `simulations/pythonScripts`, prepare and replay `Omega_V5_Run3` and
+`OrbUncoupled_V5_Run3` in parallel. Rebuild `mporbExperiments` first.
+
+```sh
+python3 runEvaluationWorkloadDiagnostic.py --case bypass --step prepare && \
+python3 runEvaluationWorkloadDiagnostic.py --case bypass --step run --cores 2
+```
+
+The diagnostic copies the original 300 s `V5_Run3` arrivals and handover
+scenario. Both simulations start at 0 s and stop at 38 s, with a 600 s
+wall-clock timeout per run. The controller and scheduler settings come
+from the saved configurations.
+
+The traces cover 30–38 s and are saved under `diagnostics/bypass-V5-Run3-38s`
+in the saved workload directory. Sender bins report B/C's first-transmission
+payload by download and rank. The recorder remembers transmitted data
+sequence ranges before 30 s so later retransmissions and reinjections do
+not count as fresh payload. The trace also includes sender state, directional
+core queues, app delivery and Omega window commits. The short replay skips
+handshake tracing.
+
+`summary.md` and `rank_payload.csv` compare 32–38 s. `bypass_opportunities.csv`
+identifies downloads that send new payload on rank 1 in the same 100 ms bin
+that an active, backlogged bypass has low queue occupancy and spare wire
+capacity. Its Omega columns sum window updates on the matching bypass.
+
 ### Diagnosing a stalled workload run
 
 To retry the static 20 Mb/s LeoCC case, choose a diagnostics directory on the

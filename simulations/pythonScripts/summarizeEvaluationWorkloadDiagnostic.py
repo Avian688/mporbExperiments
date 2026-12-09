@@ -1,7 +1,8 @@
-"""Summarize the handshake and congestion-control traces for the fixed replay."""
+"""Summarize the handshake and bypass diagnostics for Experiment 2."""
 
 from collections import Counter, defaultdict
 import csv
+from decimal import Decimal
 
 
 PAIRS = ('A', 'B', 'C')
@@ -241,3 +242,121 @@ def summarize(output, case_names):
     align_handover(output, case_names)
     (output / 'summary.md').write_text('\n'.join(report) + '\n')
     print(f'Wrote diagnostics summary to {output / "summary.md"}')
+
+
+def summarize_bypass(output, case_names):
+    """Compare the same downloads and ranks over [32, 38) seconds."""
+    bins = range(320, 380)
+    seconds = len(bins) / 10
+    report = ['# Experiment 2 bypass diagnostic', '',
+              'K=5, trial 3. Rates cover 32–38 s. New sender payload counts first transmissions. '
+              'Earlier sends are tracked to exclude repeats.', '',
+              '| Case | B+C new payload sent toward link 1 (Mb/s) | B+C new bypass payload (Mb/s) | A app goodput (Mb/s) | '
+              'Link 1 wire rate (Mb/s) | Least-loaded bypass wire rate (Mb/s) |',
+              '| --- | ---: | ---: | ---: | ---: | ---: |']
+    candidates_table = []
+    rank_table = []
+    findings = []
+    mechanisms = ('updates', 'u_at_least_0_75', 'alpha_removed_bytes', 'omega_added_bytes',
+                  'delta_pending_bytes', 'delta_applied_bytes', 'delta_clipped_commits')
+
+    def bin_index(value):
+        return int(Decimal(value) * 10)
+
+    def mbps(byte_count):
+        return 8e-6 * byte_count / seconds
+
+    for name in case_names:
+        directory = output / name
+        if not (directory / 'completed').is_file():
+            raise RuntimeError(f'{name} has no completed diagnostic replay')
+        trace = directory / 'trace'
+        forward = {(bin_index(row['start_s']), int(row['link'])): row
+                   for row in rows(trace / 'queue_bins.csv') if row['direction'] == 'forward'}
+        delivery = {bin_index(row['start_s']): int(row['delivered_bytes'])
+                    for row in rows(trace / 'delivery_bins.csv') if row['pair'] == '0'}
+        if any(tick not in delivery or any((tick, link) not in forward for link in range(1, 6)) for tick in bins):
+            raise ValueError(f'{name} does not cover the full 32–38 s comparison window')
+        wire = {link: sum(int(forward[tick, link]['wire_bytes']) for tick in bins) for link in range(1, 6)}
+
+        ranks = Counter()
+        by_download = defaultdict(dict)
+        for row in rows(trace / 'sender_bins.csv'):
+            tick = bin_index(row['start_s'])
+            if tick not in bins:
+                continue
+            pair, rank, new = (int(row[key]) for key in ('pair', 'rank', 'new_payload_bytes'))
+            ranks[pair, rank] += new
+            by_download[tick, int(row['flow_id']), pair][rank] = row
+        if not sum(ranks.values()):
+            raise ValueError(f'{name} recorded no first-transmission payload from B or C in 32–38 s')
+
+        for (pair, rank), size in sorted(ranks.items()):
+            rank_table.append((name, PAIRS[pair], rank, size, mbps(size)))
+        shared = sum(ranks[pair, 1] for pair in (1, 2))
+        report.append(f'| {name} | {mbps(shared):.2f} | {mbps(sum(ranks.values()) - shared):.2f} | '
+                      f'{mbps(sum(delivery[tick] for tick in bins)):.2f} | {mbps(wire[1]):.2f} | '
+                      f'{min(mbps(wire[link]) for link in range(2, 6)):.2f} |')
+
+        candidates = {}
+        fields = ('rank_unsent_bytes', 'meta_available_bytes', 'cwnd_limited', 'cwnd_bytes', 'pacing_mbps')
+        for (tick, flow, pair), paths in by_download.items():
+            shared_bytes = int(paths.get(1, {}).get('new_payload_bytes', 0))
+            if shared_bytes == 0:
+                continue
+            for rank, path in paths.items():
+                if rank == 1 or path['active'] != '1' or path['stale'] != '0' or not any(int(path[key]) for key in fields[:2]):
+                    continue
+                queue = forward[tick, int(path['link'])]
+                peak, limit, drops, wire_bytes = (int(queue[key]) for key in ('peak_packets', 'limit_packets', 'drops', 'wire_bytes'))
+                wire_mbps = 8e-5 * wire_bytes
+                if queue['carrier_at_end'] != '1' or drops or limit <= 0 or peak * 10 > limit or wire_mbps >= 90:
+                    continue
+                candidates[tick, flow, pair, rank] = (shared_bytes, path['new_payload_bytes'],
+                                                     *(path[key] for key in fields), wire_mbps, peak)
+
+        updates = defaultdict(Counter)
+        update_file = trace / 'window_updates.csv'
+        has_updates = update_file.is_file()
+        if has_updates:
+            for row in rows(update_file):
+                key = (bin_index(row['time_s']), int(row['flow_id']), int(row['pair']), int(row['rank']))
+                if key not in candidates:
+                    continue
+                total = updates[key]
+                total['updates'] += 1
+                total['u_at_least_0_75'] += float(row['u']) >= 0.75
+                for field in ('alpha_removed_bytes', 'omega_added_bytes', 'delta_pending_bytes', 'delta_applied_bytes'):
+                    total[field] += int(Decimal(row[field]))
+                total['delta_clipped_commits'] += Decimal(row['delta_pending_bytes']) != int(row['delta_applied_bytes'])
+
+        totals = Counter()
+        for (tick, flow, pair, rank), values in sorted(candidates.items()):
+            total = updates[tick, flow, pair, rank]
+            totals.update(total)
+            candidates_table.append((name, tick / 10, flow, PAIRS[pair], rank, *values,
+                                     *(total[field] if has_updates else '' for field in mechanisms)))
+        window_limited = sum(values[4] == '1' for values in candidates.values())
+        flow_count = len({flow for _, flow, _, _ in candidates})
+        findings.append(f'- {name} matched {flow_count:,} unique downloads. The sender was window-limited at the bin end '
+                        f'in {window_limited:,} of {len(candidates):,} matching bypass-rank bins.')
+        if has_updates:
+            findings.append(f'- In the matching Omega bypass bins, Alpha removed {totals["alpha_removed_bytes"]:,} window bytes '
+                            f'and Omega added {totals["omega_added_bytes"]:,}. {totals["u_at_least_0_75"]:,} of '
+                            f'{totals["updates"]:,} committed updates reported U ≥ 0.75. Delta requested '
+                            f'{totals["delta_pending_bytes"]:+,} net bytes and applied {totals["delta_applied_bytes"]:+,}, '
+                            f'and clipped {totals["delta_clipped_commits"]:,} commits at the sender window bounds.')
+
+    write_csv(output / 'rank_payload.csv', ('case', 'pair', 'rank', 'new_payload_bytes', 'new_payload_mbps'), rank_table)
+    write_csv(output / 'bypass_opportunities.csv', ('case', 'start_s', 'flow_id', 'pair', 'bypass_rank',
+              'rank1_new_payload_bytes', 'bypass_new_payload_bytes', 'rank_unsent_bytes_at_end', 'meta_available_bytes_at_end',
+              'cwnd_limited_at_end', 'cwnd_bytes_at_end', 'pacing_mbps_at_end', 'bypass_wire_mbps', 'queue_peak_packets',
+              *mechanisms), candidates_table)
+    report += ['', '## Same-download opportunities', '',
+               'Each row in `bypass_opportunities.csv` identifies a 100 ms bin where a download sent new payload on rank 1 '
+               'and had an active, backlogged bypass at bin end. The bypass link must have carrier at bin end, under 90 Mb/s '
+               'of forward wire traffic, zero recorded drops and a peak queue at most 10% of its packet limit. These are '
+               'conditions for the whole bin or its ending snapshot. The trace supports a comparison at 100 ms resolution.',
+               '', *findings]
+    (output / 'summary.md').write_text('\n'.join(report) + '\n')
+    print(f'Wrote bypass summary to {output / "summary.md"}')

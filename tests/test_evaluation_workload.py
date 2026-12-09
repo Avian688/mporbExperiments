@@ -17,7 +17,7 @@ import runEvaluationWorkload as workload
 import runEvaluationWorkloadDiagnostic as diagnostic
 from runEvaluation import build_matrix
 from runExperiments import logged
-from summarizeEvaluationWorkloadDiagnostic import focus_flow, inspect_handshakes, mechanism_summary
+from summarizeEvaluationWorkloadDiagnostic import focus_flow, inspect_handshakes, mechanism_summary, summarize_bypass, write_csv
 from workloadStallDiagnostics import StallMonitor, start_diagnostics
 
 
@@ -55,21 +55,23 @@ class WorkloadEvaluationTests(unittest.TestCase):
         self.assertEqual(evaluation.ROOT.name, 'evaluation')
 
     def test_handshake_diagnostic_prepares_only_the_two_saved_cases(self):
+        replay = diagnostic.HANDSHAKE
+        _, arrivals, _ = replay.inputs
         args = SimpleNamespace(values=(3,), protocols=('Omega', 'OrbUncoupled', 'OLIA'), trials=2, duration=300)
         specs = [case for case in build_matrix(args, '2', None, True) if case['trial'] == 2]
         for spec in specs:
-            spec.update(arrivals=str(diagnostic.ARRIVALS), arrival_window_s=[2, 285], arrival_sigma=1,
+            spec.update(arrivals=str(arrivals), arrival_window_s=[2, 285], arrival_sigma=1,
                         offered_mbps_by_pair=workload.offered_rates(spec, .85))
         with TemporaryDirectory() as directory:
             root = Path(directory)
             workload.generate(root, specs, workload.read_profile())
-            before = {path: (root / path).read_bytes() for path in diagnostic.INPUTS}
-            output = root / diagnostic.OUTPUT
+            before = {path: (root / path).read_bytes() for path in replay.inputs}
+            output = root / replay.output
             diagnostic.prepare(root, output)
-            self.assertEqual({case.name for case in output.iterdir()}, set(diagnostic.CASES))
-            for name in diagnostic.CASES:
+            self.assertEqual({case.name for case in output.iterdir()}, set(replay.cases))
+            for name in replay.cases:
                 case = output / name
-                for relative in (diagnostic.ARRIVALS, diagnostic.SCENARIO):
+                for relative in replay.inputs[1:]:
                     self.assertEqual((case / relative).read_bytes(), before[relative])
                 ini = (case / 'evaluation.ini').read_text()
                 self.assertEqual(ini.count('[Config '), 1)
@@ -78,9 +80,78 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 self.assertIn('EvaluationWorkloadHandshake', ini)
                 self.assertIn(f'diagnosticRecorder.omega = {str(name.startswith("Omega")).lower()}', ini)
                 self.assertFalse((case / 'trace').exists())
-            self.assertEqual({path: (root / path).read_bytes() for path in diagnostic.INPUTS}, before)
+            self.assertEqual({path: (root / path).read_bytes() for path in replay.inputs}, before)
             with self.assertRaises(FileExistsError):
                 diagnostic.prepare(root, output)
+
+    def test_bypass_diagnostic_keeps_original_schedule_and_changes_only_runtime_stop(self):
+        replay = diagnostic.BYPASS
+        ini, arrivals, scenario = replay.inputs
+        args = SimpleNamespace(values=(5,), protocols=('Omega', 'OrbUncoupled', 'OLIA'), trials=3, duration=300)
+        specs = [case for case in build_matrix(args, '2', None, True) if case['trial'] == 3]
+        for spec in specs:
+            spec.update(arrivals=str(arrivals), arrival_window_s=[2, 285], arrival_sigma=1,
+                        offered_mbps_by_pair=workload.offered_rates(spec, .85))
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            workload.generate(root, specs, workload.read_profile())
+            saved = {path: (root / path).read_bytes() for path in replay.inputs}
+            with (root / arrivals).open() as stream:
+                self.assertTrue(any(34.2 <= float(row['start_s']) < 38 for row in csv.DictReader(stream)))
+            output = root / replay.output
+            diagnostic.prepare(root, output, replay)
+            self.assertEqual({case.name for case in output.iterdir()}, set(replay.cases))
+            for name in replay.cases:
+                case = output / name
+                self.assertEqual((case / arrivals).read_bytes(), saved[arrivals])
+                self.assertEqual((case / scenario).read_bytes(), saved[scenario])
+                config = (case / ini).read_text()
+                self.assertIn('*.diagnosticRecorder.captureStart = 30s', config)
+                self.assertIn('*.diagnosticRecorder.captureEnd = 38s', config)
+                self.assertIn('*.diagnosticRecorder.recordHandshake = false', config)
+                actual = config.split(f'[Config {name}]\n', 1)[1].split('*.diagnosticRecorder.', 1)[0].rstrip()
+                original = saved[ini].decode().split(f'[Config {name}]\n', 1)[1].split('[Config ', 1)[0].rstrip()
+                self.assertEqual(actual.replace('sim-time-limit = 38s', 'sim-time-limit = 300s')
+                                       .replace('EvaluationWorkloadHandshake', 'EvaluationWorkloadDumbbell'), original)
+                self.assertFalse((case / 'trace').exists())
+            self.assertEqual({path: (root / path).read_bytes() for path in replay.inputs}, saved)
+
+    def test_bypass_summary_matches_the_same_download_and_comparison_bin(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            case_names = diagnostic.BYPASS.cases
+            for name in case_names:
+                case_dir = output / name
+                trace = case_dir / 'trace'
+                trace.mkdir(parents=True)
+                (case_dir / 'completed').touch()
+                write_csv(trace / 'delivery_bins.csv', ('start_s', 'pair', 'delivered_bytes'),
+                          ((tick / 10, 0, 100_000) for tick in range(320, 380)))
+                write_csv(trace / 'queue_bins.csv', ('start_s', 'link', 'direction', 'wire_bytes',
+                          'peak_packets', 'limit_packets', 'drops', 'carrier_at_end'),
+                          ((tick / 10, link, 'forward', 1_250_000 if link == 1 else 900_000, 4, 50, 0, 1)
+                           for tick in range(320, 380) for link in range(1, 6)))
+                write_csv(trace / 'sender_bins.csv', ('start_s', 'flow_id', 'pair', 'rank', 'link', 'new_payload_bytes',
+                          'active', 'stale', 'rank_unsent_bytes', 'meta_available_bytes', 'cwnd_limited', 'cwnd_bytes', 'pacing_mbps'),
+                          ((31.9, 7, 1, 1, 1, 500_000, 1, 0, 0, 0, 0, 2400, 5),
+                           (32, 7, 1, 1, 1, 300_000, 1, 0, 0, 0, 0, 2400, 5),
+                           (32, 7, 1, 2, 2, 180_000, 1, 0, 1200, 0, 1, 2400, 5),
+                           (32, 8, 1, 2, 2, 0, 1, 0, 1200, 0, 1, 2400, 5),
+                           (32.1, 7, 1, 2, 2, 0, 1, 0, 1200, 0, 1, 2400, 5)))
+                if name.startswith('Omega'):
+                    write_csv(trace / 'window_updates.csv', ('time_s', 'flow_id', 'pair', 'rank', 'u', 'alpha_removed_bytes',
+                              'omega_added_bytes', 'delta_pending_bytes', 'delta_applied_bytes'),
+                              ((32.09, 7, 1, 2, .81, 150, 0, -200, -100),
+                               (32.11, 7, 1, 2, .78, 150, 0, -200, -100)))
+            summarize_bypass(output, case_names)
+            with (output / 'bypass_opportunities.csv').open() as stream:
+                opportunities = list(csv.DictReader(stream))
+            self.assertEqual(len(opportunities), 2)
+            self.assertTrue(all(row['flow_id'] == '7' and row['start_s'] == '32.0' for row in opportunities))
+            self.assertEqual(opportunities[0]['delta_applied_bytes'], '-100')
+            self.assertEqual(opportunities[1]['delta_applied_bytes'], '')
+            self.assertIn('| Omega_V5_Run3 | 0.40 | 0.24 | 8.00 | 100.00 | 72.00 |',
+                          (output / 'summary.md').read_text())
 
     def test_handshake_diagnostic_distinguishes_explicit_drops_and_missing_receives(self):
         sent = dict(pair='0', rank='1', direction='forward', phase='SYN', flow_id='9', packet_tree_id='42',

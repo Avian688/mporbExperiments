@@ -7,6 +7,7 @@
 #include "../../../tcpPaced/src/transportlayer/tcp/flavours/TcpPacedFamily.h"
 
 #include "inet/common/ProtocolTag_m.h"
+#include "inet/common/ModuleAccess.h"
 #include "inet/common/Simsignals.h"
 #include "inet/linklayer/ppp/Ppp.h"
 #include "inet/linklayer/ppp/PppFrame_m.h"
@@ -23,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -41,7 +43,6 @@ const simsignal_t stateSignal = cComponent::registerSignal("mpTcpDiagnosticState
 const simsignal_t synTimerSignal = cComponent::registerSignal("mpTcpDiagnosticSynTimer");
 const simsignal_t sentSignal = cComponent::registerSignal("mpTcpDiagnosticPayloadBytes");
 const simsignal_t retransmitSignal = cComponent::registerSignal("mpTcpDiagnosticRetransmitBytes");
-constexpr int captureStart = 235, captureEnd = 295;
 
 struct Endpoint {
     int pair;
@@ -112,7 +113,7 @@ struct Handshake {
 };
 
 struct RankBin {
-    uint64_t sent = 0, retransmitted = 0;
+    uint64_t sent = 0, retransmitted = 0, newPayload = 0;
     int fsm = TCP_S_INIT;
     bool active = false, stale = false, cwndLimited = false;
     uint32_t cwnd = 0, unsent = 0, queued = 0, metaBacklog = 0;
@@ -140,7 +141,7 @@ struct QueueBin {
     bool forward;
     int peakPackets = 0;
     int64_t peakBytes = 0;
-    uint64_t drops = 0, dropBytes = 0, removed = 0;
+    uint64_t drops = 0, dropBytes = 0, removed = 0, wireBytes = 0;
 
     void sample()
     {
@@ -148,6 +149,32 @@ struct QueueBin {
         peakBytes = std::max<int64_t>(peakBytes, B(queue->getTotalLength()).get());
     }
 };
+
+// Track distinct MPTCP data bytes across every rank of a download. Coalesce
+// contiguous ranges so ordinary traffic only needs one entry per download.
+uint64_t addPayloadRange(std::map<uint64_t, uint64_t>& sent, uint64_t start, uint64_t end)
+{
+    uint64_t added = end - start;
+    auto next = sent.upper_bound(start);
+    auto previous = next == sent.begin() ? sent.end() : std::prev(next);
+    if (previous != sent.end() && previous->second >= start) {
+        if (previous->second >= end)
+            return 0;
+        added -= previous->second - start;
+    }
+    else
+        previous = sent.end();
+    while (next != sent.end() && next->first <= end) {
+        added -= std::min(end, next->second) - next->first;
+        end = std::max(end, next->second);
+        next = sent.erase(next);
+    }
+    if (previous != sent.end())
+        previous->second = end;
+    else
+        sent.emplace_hint(next, start, end);
+    return added;
+}
 
 const IPacketQueue *packetQueue(cComponent *component)
 {
@@ -174,7 +201,7 @@ std::string dropReason(cObject *details)
     return label ? label : std::to_string(drop->getReason());
 }
 
-void openCsv(std::ofstream& file, const std::filesystem::path& path, const char *header)
+void openCsv(std::ofstream& file, const std::filesystem::path& path, const std::string& header)
 {
     file.open(path);
     if (!file)
@@ -187,8 +214,9 @@ void openCsv(std::ofstream& file, const std::filesystem::path& path, const char 
 struct EvaluationWorkloadDiagnostics::Capture {
     cModule *network;
     bool omega;
+    bool recordHandshake;
     bool active = false;
-    SimTime binStart = SimTime(captureStart, SIMTIME_S);
+    SimTime captureStart, captureEnd, binStart;
     std::map<std::pair<int, int>, Flow> flowsByPort;
     std::unordered_map<int, int> pairsByFlow;
     std::unordered_map<uint32_t, Endpoint> endpoints;
@@ -196,22 +224,28 @@ struct EvaluationWorkloadDiagnostics::Capture {
     std::unordered_map<msgid_t, TracedPacket> tracedPackets;
     std::unordered_map<int, msgid_t> queueArrivals;
     std::map<std::pair<int, int>, RankBin> rankBins;
+    std::unordered_map<int, std::map<uint64_t, uint64_t>> payloadHistory;
     std::unordered_map<int, QueueBin> queueBins;
     std::unordered_map<int, int> coreInterfaces;
     std::array<uint64_t, 3> delivered{};
     std::ofstream packets, windows, senders, queues, apps;
 
-    Capture(cModule *network, const std::string& directory, bool omega) : network(network), omega(omega)
+    Capture(cModule *network, const std::string& directory, bool omega, bool recordHandshake,
+            SimTime start, SimTime end) :
+        network(network), omega(omega), recordHandshake(recordHandshake), captureStart(start), captureEnd(end), binStart(start)
     {
         const std::filesystem::path path(directory);
         std::filesystem::create_directories(path);
-        openCsv(packets, path / "handshake.csv", "time_s,event,flow_id,pair,arrival_s,rank,direction,phase,component,"
+        if (recordHandshake)
+            openCsv(packets, path / "handshake.csv", "time_s,event,flow_id,pair,arrival_s,rank,direction,phase,component,"
                 "packet_tree_id,src_port,dst_port,syn,ack,fin,rst,seq,ack_no,queue_packets,queue_limit_packets,"
                 "queue_bytes,queue_limit_bytes,drop_reason,old_state,new_state,retry");
-        openCsv(senders, path / "sender_bins.csv", "start_s,end_s,flow_id,pair,rank,link,state,active,stale,"
-                "cwnd_limited,cwnd_bytes,rank_unsent_bytes,rank_queued_bytes,meta_available_bytes,pacing_mbps,sent_bytes,retransmitted_bytes");
-        openCsv(queues, path / "queue_bins.csv", "start_s,end_s,link,direction,component,carrier_at_end,"
-                "end_packets,peak_packets,limit_packets,end_bytes,peak_bytes,limit_bytes,drops,dropped_bytes,removed_packets");
+        openCsv(senders, path / "sender_bins.csv", std::string("start_s,end_s,flow_id,pair,rank,link,state,active,stale,"
+                "cwnd_limited,cwnd_bytes,rank_unsent_bytes,rank_queued_bytes,meta_available_bytes,pacing_mbps,sent_bytes,retransmitted_bytes") +
+                (recordHandshake ? "" : ",new_payload_bytes"));
+        openCsv(queues, path / "queue_bins.csv", std::string("start_s,end_s,link,direction,component,carrier_at_end,"
+                "end_packets,peak_packets,limit_packets,end_bytes,peak_bytes,limit_bytes,drops,dropped_bytes,removed_packets") +
+                (recordHandshake ? "" : ",wire_bytes"));
         openCsv(apps, path / "delivery_bins.csv", "start_s,end_s,pair,delivered_bytes");
         if (omega)
             openCsv(windows, path / "window_updates.csv", "time_s,flow_id,pair,rank,link,bottleneck_id,bottleneck,"
@@ -242,24 +276,60 @@ struct EvaluationWorkloadDiagnostics::Capture {
     void enable(SubflowConnection& subflow)
     {
         const auto identity = connection(subflow);
-        if (omega && identity && identity->forward && identity->rank > 0) {
+        if (omega && identity && identity->forward && identity->rank > 0 && tracePair(identity->flow->pair)) {
             if (auto *algorithm = dynamic_cast<MpOrbSemiCoupledAlpha *>(subflow.getTcpAlgorithm()))
                 algorithm->enableWindowUpdateTrace();
         }
+    }
+
+    bool tracePair(int pair) const { return recordHandshake || pair > 0; }
+
+    void observePayload(cComponent *source, const Packet& packet)
+    {
+        const auto *ip = dynamic_cast<const Ipv4 *>(source);
+        if (!ip)
+            return;
+        const auto protocol = packet.findTag<PacketProtocolTag>();
+        if (!protocol || protocol->getProtocol() != &Protocol::tcp)
+            return;
+        const auto tcp = packet.peekAtFront<TcpHeader>();
+        const int64_t size = packet.getByteLength() - tcp->getHeaderLength().get();
+        if (size <= 0)
+            return;
+        const auto mapping = tcp->findTag<DataSequenceNumberTag>();
+        if (!mapping)
+            return;
+        const auto port = flowsByPort.find({getContainingNode(ip)->getIndex(), tcp->getSrcPort()});
+        if (port == flowsByPort.end() || tcp->getSrcPort() <= port->second.basePort)
+            return;
+        auto& history = payloadHistory[port->second.id];
+        constexpr uint64_t sequenceSpace = uint64_t{1} << 32;
+        const uint64_t start = mapping->getDataSequenceNumber();
+        const uint64_t end = start + size;
+        uint64_t newBytes = addPayloadRange(history, start, std::min(end, sequenceSpace));
+        if (end > sequenceSpace)
+            newBytes += addPayloadRange(history, 0, end - sequenceSpace);
+        if (active)
+            rankBins[{port->second.id, tcp->getSrcPort() - port->second.basePort}].newPayload += newBytes;
     }
 
     void start()
     {
         active = true;
         for (bool forward : {true, false}) {
-            for (int i = 0; i < 3; ++i) {
-                auto *host = network->getSubmodule(forward ? "client" : "server", i);
-                const auto *table = check_and_cast<const InterfaceTable *>(host->getSubmodule("interfaceTable"));
-                for (int entry = 0; entry < table->getNumInterfaces(); ++entry) {
-                    const auto *iface = table->getInterface(entry);
-                    if (!iface->isLoopback() && !iface->getIpv4Address().isUnspecified())
-                        endpoints.emplace(iface->getIpv4Address().getInt(), Endpoint{i, forward});
+            if (recordHandshake) {
+                for (int i = 0; i < 3; ++i) {
+                    auto *host = network->getSubmodule(forward ? "client" : "server", i);
+                    const auto *table = check_and_cast<const InterfaceTable *>(host->getSubmodule("interfaceTable"));
+                    for (int entry = 0; entry < table->getNumInterfaces(); ++entry) {
+                        const auto *iface = table->getInterface(entry);
+                        if (!iface->isLoopback() && !iface->getIpv4Address().isUnspecified())
+                            endpoints.emplace(iface->getIpv4Address().getInt(), Endpoint{i, forward});
+                    }
                 }
+            }
+            const int links = network->par("bottlenecks");
+            for (int i = 0; i < links; ++i) {
                 auto *router = network->getSubmodule(forward ? "left" : "right", i);
                 auto *interface = router->getSubmodule("ppp", 0);
                 auto *queue = interface->getSubmodule("queue");
@@ -274,6 +344,8 @@ struct EvaluationWorkloadDiagnostics::Capture {
     void sampleSenders(bool enableTracing)
     {
         for (int i = 0; i < 3; ++i) {
+            if (!tracePair(i))
+                continue;
             auto *tcp = network->getSubmodule("client", i)->getSubmodule("tcp");
             for (cModule::SubmoduleIterator it(tcp); !it.end(); ++it) {
                 auto *subflow = dynamic_cast<SubflowConnection *>(*it);
@@ -298,7 +370,10 @@ struct EvaluationWorkloadDiagnostics::Capture {
             senders << binStart << ',' << end << ',' << flow << ',' << pair << ',' << rank << ',' << link(pair, rank)
                     << ',' << TcpConnection::stateName(bin.fsm) << ',' << bin.active << ',' << bin.stale
                     << ',' << bin.cwndLimited << ',' << bin.cwnd << ',' << bin.unsent << ',' << bin.queued
-                    << ',' << bin.metaBacklog << ',' << bin.pacingMbps << ',' << bin.sent << ',' << bin.retransmitted << '\n';
+                    << ',' << bin.metaBacklog << ',' << bin.pacingMbps << ',' << bin.sent << ',' << bin.retransmitted;
+            if (!recordHandshake)
+                senders << ',' << bin.newPayload;
+            senders << '\n';
         }
         for (auto& [id, bin] : queueBins) {
             const auto *module = network->getSimulation()->getModule(id);
@@ -308,7 +383,10 @@ struct EvaluationWorkloadDiagnostics::Capture {
                    << ',' << module->getFullPath() << ',' << (carrier ? carrier->hasCarrier() : false)
                    << ',' << bin.queue->getNumPackets() << ',' << bin.peakPackets << ',' << bin.queue->getMaxNumPackets()
                    << ',' << B(bin.queue->getTotalLength()).get() << ',' << bin.peakBytes << ',' << byteLimit(*bin.queue)
-                   << ',' << bin.drops << ',' << bin.dropBytes << ',' << bin.removed << '\n';
+                   << ',' << bin.drops << ',' << bin.dropBytes << ',' << bin.removed;
+            if (!recordHandshake)
+                queues << ',' << bin.wireBytes;
+            queues << '\n';
             bin = QueueBin{bin.queue, bin.link, bin.forward};
             bin.sample();
         }
@@ -321,7 +399,7 @@ struct EvaluationWorkloadDiagnostics::Capture {
 
     bool handshakeFlow(const Flow& flow) const
     {
-        return flow.arrival >= SimTime(250, SIMTIME_S) && flow.arrival < SimTime(270, SIMTIME_S);
+        return recordHandshake && flow.arrival >= SimTime(250, SIMTIME_S) && flow.arrival < SimTime(270, SIMTIME_S);
     }
 
     void handshakePrefix(const Identity& identity, const char *event, const char *phase, cComponent *component)
@@ -437,7 +515,7 @@ struct EvaluationWorkloadDiagnostics::Capture {
     void traceWindow(SubflowConnection& subflow, const MpOrbWindowUpdate& update)
     {
         const auto identity = connection(subflow);
-        if (!identity || !identity->forward || identity->rank == 0)
+        if (!identity || !identity->forward || identity->rank == 0 || !tracePair(identity->flow->pair))
             return;
         const auto& flow = *identity->flow;
         const auto *hop = update.pintHopId >= 0 ? network->getSimulation()->getModule(update.pintHopId) : nullptr;
@@ -468,10 +546,20 @@ EvaluationWorkloadDiagnostics::~EvaluationWorkloadDiagnostics()
 
 void EvaluationWorkloadDiagnostics::initialize()
 {
-    capture = std::make_unique<Capture>(getParentModule(), par("outputDirectory").stdstringValue(), par("omega").boolValue());
+    const SimTime start(par("captureStart").doubleValue()), end(par("captureEnd").doubleValue());
+    if (start < SIMTIME_ZERO || end <= start)
+        throw cRuntimeError("Invalid workload diagnostic time window");
+    auto *network = getParentModule();
+    capture = std::make_unique<Capture>(network, par("outputDirectory").stdstringValue(), par("omega").boolValue(),
+            par("recordHandshake").boolValue(), start, end);
+    // Remember B/C's original DSNs before capture so later reinjections do
+    // not inflate the first-transmission counts in the short replay.
+    if (!capture->recordHandshake)
+        for (int pair : {1, 2})
+            network->getSubmodule("client", pair)->subscribe(packetReceivedFromUpperSignal, this);
     tick = new cMessage("diagnostic-bin");
     tick->setSchedulingPriority(std::numeric_limits<short>::min());
-    scheduleAt(SimTime(captureStart, SIMTIME_S), tick);
+    scheduleAt(start, tick);
 }
 
 void EvaluationWorkloadDiagnostics::registerFlow(int id, int pair, SimTime arrival, int basePort, int stride)
@@ -491,22 +579,24 @@ void EvaluationWorkloadDiagnostics::receiveBytes(int id, int64_t bytes)
 void EvaluationWorkloadDiagnostics::handleMessage(cMessage *)
 {
     const auto now = simTime();
-    if (now == SimTime(captureStart, SIMTIME_S)) {
-        for (auto signal : {stateSignal, synTimerSignal, sentSignal, retransmitSignal, Tcp::tcpConnectionAddedSignal,
+    if (now == capture->captureStart) {
+        for (auto signal : {stateSignal, sentSignal, retransmitSignal, Tcp::tcpConnectionAddedSignal,
                             MpOrbSemiCoupledAlpha::windowUpdateSignal, packetPushStartedSignal, packetPushEndedSignal,
-                            packetPulledSignal, packetRemovedSignal, packetDroppedSignal,
-                            packetReceivedFromUpperSignal, packetSentToUpperSignal, packetSentToLowerSignal})
+                            packetPulledSignal, packetRemovedSignal, packetDroppedSignal, packetSentToLowerSignal})
             getParentModule()->subscribe(signal, this);
+        if (capture->recordHandshake)
+            for (auto signal : {synTimerSignal, packetReceivedFromUpperSignal, packetSentToUpperSignal})
+                getParentModule()->subscribe(signal, this);
         capture->start();
     }
     else
         capture->flush(now);
-    if (now == SimTime(captureEnd, SIMTIME_S)) {
+    if (now == capture->captureEnd) {
         capture->active = false;
         unsubscribeAll();
     }
     else
-        scheduleAt(now + SimTime(100, SIMTIME_MS), tick);
+        scheduleAt(std::min(now + SimTime(100, SIMTIME_MS), capture->captureEnd), tick);
 }
 
 void EvaluationWorkloadDiagnostics::receiveSignal(cComponent *source, simsignal_t signal, intval_t value, cObject *)
@@ -519,7 +609,7 @@ void EvaluationWorkloadDiagnostics::receiveSignal(cComponent *source, simsignal_
         return;
     if (signal == stateSignal)
         capture->enable(*subflow);
-    if (identity->forward) {
+    if (identity->forward && capture->tracePair(identity->flow->pair)) {
         auto& bin = capture->rankBins[{identity->flow->id, identity->rank}];
         if (signal == stateSignal)
             bin.read(*subflow);
@@ -541,6 +631,11 @@ void EvaluationWorkloadDiagnostics::receiveSignal(cComponent *source, simsignal_
 
 void EvaluationWorkloadDiagnostics::receiveSignal(cComponent *source, simsignal_t signal, cObject *value, cObject *details)
 {
+    if (!capture->recordHandshake && signal == packetReceivedFromUpperSignal) {
+        if (const auto *packet = dynamic_cast<const Packet *>(value))
+            capture->observePayload(source, *packet);
+        return;
+    }
     if (signal == MpOrbSemiCoupledAlpha::windowUpdateSignal) {
         capture->traceWindow(*check_and_cast<SubflowConnection *>(source), *check_and_cast<MpOrbWindowUpdate *>(value));
         return;
@@ -566,6 +661,8 @@ void EvaluationWorkloadDiagnostics::receiveSignal(cComponent *source, simsignal_
         }
         else if (signal == packetRemovedSignal)
             ++bin->second.removed;
+        else if (signal == packetSentToLowerSignal && packet)
+            bin->second.wireBytes += packet->getByteLength();
     }
     if (packet && simTime() >= SimTime(250, SIMTIME_S))
         capture->tracePacket(source, signal, *packet, details);
