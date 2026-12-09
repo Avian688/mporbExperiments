@@ -204,6 +204,34 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 self.assertEqual(normal, baseline_config)
             self.assertEqual({path: (root / path).read_bytes() for path in replay.inputs}, saved)
 
+    def test_pair_boost_thresholds_keep_shuffle_and_scheduler_fixed(self):
+        replay = diagnostic.BYPASS
+        ini, arrivals, scenario = replay.inputs
+        spec = evaluation.scenario('2', replay.k, replay.trial, 300, handover=True)
+        spec.update(config=replay.cases[0], controller='Omega', arrivals=str(arrivals), scenario=str(scenario),
+                    arrival_window_s=[2, 285], arrival_sigma=1, offered_mbps_by_pair=workload.offered_rates(spec, .85))
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / 'saved'
+            output = Path(directory) / 'boost-shuffle10'
+            workload.generate(source, [spec], workload.read_profile())
+            mechanism_sweep.prepare(output, source, suite=mechanism_sweep.BOOST_SHUFFLE10)
+            for path in (arrivals, scenario):
+                self.assertEqual((output / path).read_bytes(), (source / path).read_bytes())
+            specs = json.loads((output / 'matrix.json').read_text())
+            self.assertEqual([case['omega_boost_threshold'] for case in specs], [0.75, 0.95])
+            self.assertEqual({(case['duration'], case['delta_shuffle_fraction'], case['delta_shuffle_threshold'],
+                               case['scheduler_mode']) for case in specs}, {(38, 0.10, 0.75, 'defaultCwnd')})
+            settings = (output / ini).read_text()
+            baseline, boosted = (case['config'] for case in specs)
+            first = settings.split(f'[Config {baseline}]\n', 1)[1].split(f'[Config {boosted}]\n', 1)[0].strip()
+            second = settings.split(f'[Config {boosted}]\n', 1)[1].strip()
+            self.assertTrue(first.startswith('*.left[*].ppp[0].queue.deltaShuffleFraction = 0.1\n'
+                                             '*.left[*].ppp[0].queue.deltaShuffleThreshold = 0.75\n'
+                                             '**.schedulerMode = "defaultCwnd"\n'))
+            self.assertIn('sim-time-limit = 38s', first)
+            self.assertEqual(second.replace(boosted, baseline).replace('omegaBoostThreshold = 0.95',
+                                                                       'omegaBoostThreshold = 0.75'), first)
+
     def test_bypass_summary_matches_the_same_download_and_comparison_bin(self):
         with TemporaryDirectory() as directory:
             output = Path(directory)

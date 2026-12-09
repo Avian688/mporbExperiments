@@ -27,6 +27,8 @@ COMPARISON = (10, 34)
 REPLAY_COMPARISON = (32, 38)
 ROOT = SIM_DIR / 'experiments' / 'evaluationMechanismSweep'
 OUTPUTS = {'1': ROOT / 'experiment1-V40-38s', '2': ROOT / 'experiment2-V5-Run3-38s'}
+DEFAULT_SUITE = 'one-at-a-time'
+BOOST_SHUFFLE10 = 'boost-shuffle10'
 SWEEPS = (
     ('delta_shuffle_fraction', 'ShuffleFraction', (0.05, 0.10, 0.15, 0.20)),
     ('omega_boost_threshold', 'BoostThreshold', (0.75, 0.80, 0.85, 0.90, 0.95)),
@@ -52,7 +54,7 @@ def sweep_cases(spec, suffix=''):
                         for parameter, label, values in SWEEPS for value in values[1:])]
 
 
-def prepare_replay(staging, source):
+def prepare_replay(staging, source, suite):
     ini, arrivals, scenario = BYPASS.inputs
     source_hashes = {str(path): sha256(source / path) for path in BYPASS.inputs}
     saved = (source / ini).read_text()
@@ -60,7 +62,14 @@ def prepare_replay(staging, source):
     original = saved_case(source, matrix, BYPASS.cases[0], BYPASS)
     check_handover(source / scenario, BYPASS)
     suffix = f'_{BYPASS.stem}'
-    specs = sweep_cases(dict(original, duration=BYPASS.stop, mechanism_comparison_s=REPLAY_COMPARISON), suffix)
+    spec = dict(original, duration=BYPASS.stop, mechanism_comparison_s=REPLAY_COMPARISON)
+    if suite == BOOST_SHUFFLE10:
+        specs = [dict(spec, config=f'Omega_BoostThreshold{round(threshold * 100):02d}_Shuffle10{suffix}',
+                      suite=suite, varied_parameter='omega_boost_threshold', parameter_value=threshold,
+                      omega_boost_threshold=threshold, delta_shuffle_fraction=0.10,
+                      delta_shuffle_threshold=0.75, scheduler_mode='defaultCwnd') for threshold in (0.75, 0.95)]
+    else:
+        specs = sweep_cases(spec, suffix)
     (staging / 'results').mkdir(parents=True)
     for path in (arrivals, scenario):
         target = staging / path
@@ -78,8 +87,9 @@ def prepare_replay(staging, source):
         # OMNeT++ uses the first matching assignment, even if a later match
         # names the individual queue.
         prefix = '*.left[*].ppp[0].queue.'
+        scheduler = f'**.schedulerMode = "{spec["scheduler_mode"]}"\n' if 'scheduler_mode' in spec else ''
         sections.append(f'{header}{prefix}deltaShuffleFraction = {spec["delta_shuffle_fraction"]:g}\n'
-                        f'{prefix}deltaShuffleThreshold = {spec["delta_shuffle_threshold"]:g}\n{body}')
+                        f'{prefix}deltaShuffleThreshold = {spec["delta_shuffle_threshold"]:g}\n{scheduler}{body}')
     (staging / ini).write_text(general + '\n'.join(sections))
     (staging / 'matrix.json').write_text(json.dumps(specs, indent=2) + '\n')
     prepared = {str(path): sha256(staging / path) for path in BYPASS.inputs}
@@ -88,7 +98,7 @@ def prepare_replay(staging, source):
     return specs
 
 
-def prepare(output, source=None):
+def prepare(output, source=None, *, suite=DEFAULT_SUITE):
     if output.exists():
         raise FileExistsError(f'{output} already exists. Use --step run or choose a fresh --output.')
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -98,7 +108,7 @@ def prepare(output, source=None):
             specs = cases()
             generate(staging, specs, read_profile())
         else:
-            specs = prepare_replay(staging, source)
+            specs = prepare_replay(staging, source, suite)
         staging.rename(output)
     print(f'Prepared {len(specs)} configurations in {output}')
 
@@ -187,6 +197,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--step', choices=('prepare', 'run', 'summarize', 'all'), default='prepare')
     parser.add_argument('--experiment', choices=OUTPUTS, default='1')
+    parser.add_argument('--suite', choices=(DEFAULT_SUITE, BOOST_SHUFFLE10), default=DEFAULT_SUITE,
+                        help='Use boost-shuffle10 for the two Experiment 2 boost thresholds at 10%% shuffling')
     parser.add_argument('--source', type=Path, default=SOURCE, help='Saved 300 s workload directory for Experiment 2')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--cores', type=int, default=1)
@@ -194,16 +206,21 @@ def main():
     args = parser.parse_args()
     if args.cores < 1 or args.timeout < 1:
         parser.error('--cores and --timeout must be positive')
-    output = args.output.resolve() if args.output is not None else OUTPUTS[args.experiment]
+    if args.suite == BOOST_SHUFFLE10 and args.experiment != '2':
+        parser.error('--suite boost-shuffle10 requires --experiment 2')
+    default_output = OUTPUTS[args.experiment]
+    if args.suite == BOOST_SHUFFLE10:
+        default_output = default_output.with_name(f'{default_output.name}-{BOOST_SHUFFLE10}')
+    output = args.output.resolve() if args.output is not None else default_output
     source = args.source.resolve() if args.experiment == '2' else None
     try:
         if args.step in ('prepare', 'all'):
-            prepare(output, source)
+            prepare(output, source, suite=args.suite)
         if args.step == 'prepare':
             return
         specs = json.loads((output / 'matrix.json').read_text())
-        if any(spec['experiment'] != args.experiment for spec in specs):
-            raise ValueError(f'{output} was prepared for a different experiment')
+        if any(spec['experiment'] != args.experiment or spec.get('suite', DEFAULT_SUITE) != args.suite for spec in specs):
+            raise ValueError(f'{output} was prepared for a different experiment or suite')
         if args.experiment == '2':
             inputs = json.loads((output / 'inputs.json').read_text())['prepared_sha256']
             if any(sha256(output / path) != digest for path, digest in inputs.items()):
@@ -212,6 +229,8 @@ def main():
             binaries, signatures = library_inputs('Omega')
             jobs = [(output, spec, binaries, signatures, args.timeout) for spec in specs]
             parallel(run_case, jobs, args.cores)
+            if args.suite == BOOST_SHUFFLE10 and library_inputs('Omega')[1] != signatures:
+                raise ValueError('The simulator build changed during the comparison. Rerun with a single build.')
         summarize(output, specs)
     except (OSError, RuntimeError, ValueError) as error:
         parser.exit(1, f'{error}\n')

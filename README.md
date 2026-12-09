@@ -264,6 +264,17 @@ Outputs go under `simulations/experiments/evaluationMechanismSweep/experiment2-V
 Use `--experiment 2 --step run` to resume an interrupted sweep from its
 prepared inputs.
 
+To compare only the two boost thresholds at 10% shuffling, use:
+
+```sh
+python3 runEvaluationMechanismSweep.py --experiment 2 --suite boost-shuffle10 --step all --cores 2
+```
+
+The two cases use boost thresholds `0.75` and `0.95`, a `0.75` shuffle gate, and
+`defaultCwnd`. Both run against the same build and saved inputs, stop at 38 s,
+and write the usual diagnostics under `experiment2-V5-Run3-38s-boost-shuffle10/`.
+Keep `--suite boost-shuffle10` when resuming with `--step run`.
+
 ### Diagnosing a stalled workload run
 
 To retry the static 20 Mb/s LeoCC case, choose a diagnostics directory on the
