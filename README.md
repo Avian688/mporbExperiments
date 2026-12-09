@@ -194,6 +194,18 @@ identifies downloads that send new payload on rank 1 in the same 100 ms bin
 that an active, backlogged bypass has low queue occupancy and spare wire
 capacity. Its Omega columns sum window updates on the matching bypass.
 
+For the matched Omega-only test with a boost gate of `U < 0.95`, rebuild `mporb`
+and `mporbExperiments` and run:
+
+```sh
+python3 runEvaluationWorkloadDiagnostic.py --case bypass-boost --step prepare && \
+python3 runEvaluationWorkloadDiagnostic.py --case bypass-boost --step run --cores 1
+```
+
+This uses the same arrivals, scenario, capture and comparison windows. It
+writes to `diagnostics/bypass-V5-Run3-38s-boost095`. The existing `bypass` replay
+uses the default `0.75` gate.
+
 ### Diagnosing a stalled workload run
 
 To retry the static 20 Mb/s LeoCC case, choose a diagnostics directory on the

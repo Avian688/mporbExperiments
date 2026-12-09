@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Prepare a pair of Experiment 2 diagnostic replays from saved workload inputs."""
+"""Prepare Experiment 2 diagnostic replays from saved workload inputs."""
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 import hashlib
 import json
@@ -32,6 +32,7 @@ class Replay:
     output: Path
     timeout: int
     record_handshake: bool
+    omega_boost_threshold: float | None = None
 
     @property
     def stem(self):
@@ -39,7 +40,8 @@ class Replay:
 
     @property
     def cases(self):
-        return tuple(f'{controller}_{self.stem}' for controller in ('Omega', 'OrbUncoupled'))
+        omega = f'Omega_{self.stem}'
+        return (omega, f'OrbUncoupled_{self.stem}') if self.omega_boost_threshold is None else (omega,)
 
     @property
     def inputs(self):
@@ -48,6 +50,8 @@ class Replay:
 
 HANDSHAKE = Replay(3, 2, 300, 235, 295, Path('diagnostics/handshake-mechanisms'), 7200, True)
 BYPASS = Replay(5, 3, 38, 30, 38, Path('diagnostics/bypass-V5-Run3-38s'), 600, False)
+BYPASS_BOOST = replace(BYPASS, output=Path('diagnostics/bypass-V5-Run3-38s-boost095'), omega_boost_threshold=0.95)
+REPLAYS = {'handshake': HANDSHAKE, 'bypass': BYPASS, 'bypass-boost': BYPASS_BOOST}
 
 
 def sha256(path):
@@ -86,6 +90,8 @@ def configuration(ini, name, replay):
         raise ValueError(f'{name} must use EvaluationWorkloadDumbbell')
     if replay.stop != 300:
         traced = re.sub(duration, rf'\g<1>{replay.stop}s\2', traced)
+    if replay.omega_boost_threshold is not None:
+        traced = f'{traced.rstrip()}\n**.tcp.omegaBoostThreshold = {replay.omega_boost_threshold:g}\n'
     return (f'{sections[0]}[General]\n{general}[Config {name}]\n{traced.rstrip()}\n'
             '*.diagnosticRecorder.outputDirectory = "trace"\n'
             f'*.diagnosticRecorder.omega = {str(name == replay.cases[0]).lower()}\n'
@@ -168,19 +174,19 @@ def run(output, cores, timeout, replay):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--step', choices=('prepare', 'run', 'summarize'), default='prepare')
-    parser.add_argument('--case', choices=('handshake', 'bypass'), default='handshake')
+    parser.add_argument('--case', choices=REPLAYS, default='handshake',
+                        help='Use bypass-boost for the Omega-only replay with U < 0.95')
     parser.add_argument('--source', type=Path, default=SOURCE, help='Saved workload matrix directory')
     parser.add_argument('--output', type=Path, help='Diagnostic directory, defaults to a case-specific directory under --source/diagnostics')
     parser.add_argument('--cores', type=int, choices=(1, 2), default=2)
     parser.add_argument('--sim-timeout-seconds', type=int, help='Wall-clock timeout per run, 600 s for bypass and 7200 s for handshake by default')
     args = parser.parse_args()
-    replay = BYPASS if args.case == 'bypass' else HANDSHAKE
+    replay = REPLAYS[args.case]
     timeout = replay.timeout if args.sim_timeout_seconds is None else args.sim_timeout_seconds
     if timeout <= 0:
         parser.error('--sim-timeout-seconds must be positive')
     source = args.source.resolve()
     output = args.output.resolve() if args.output else source / replay.output
-    report = summarize if replay.record_handshake else summarize_bypass
     try:
         if args.step == 'prepare':
             prepare(source, output, replay)
@@ -188,7 +194,11 @@ def main():
             if args.step == 'run':
                 signal.signal(signal.SIGTERM, interrupted)
                 run(output, args.cores, timeout, replay)
-            report(output, replay.cases)
+            if replay.record_handshake:
+                summarize(output, replay.cases)
+            else:
+                threshold = 0.75 if replay.omega_boost_threshold is None else replay.omega_boost_threshold
+                summarize_bypass(output, replay.cases, threshold)
     except (OSError, RuntimeError, ValueError, ElementTree.ParseError) as error:
         parser.exit(1, f'{error}\n')
 

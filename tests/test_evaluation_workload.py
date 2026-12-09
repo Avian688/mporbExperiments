@@ -114,6 +114,21 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 self.assertEqual(actual.replace('sim-time-limit = 38s', 'sim-time-limit = 300s')
                                        .replace('EvaluationWorkloadHandshake', 'EvaluationWorkloadDumbbell'), original)
                 self.assertFalse((case / 'trace').exists())
+            boost = diagnostic.BYPASS_BOOST
+            self.assertEqual(boost.cases, ('Omega_V5_Run3',))
+            boosted_output = root / boost.output
+            diagnostic.prepare(root, boosted_output, boost)
+            self.assertEqual({case.name for case in boosted_output.iterdir()}, set(boost.cases))
+            name = boost.cases[0]
+            boosted = boosted_output / name
+            for relative in (arrivals, scenario):
+                self.assertEqual((boosted / relative).read_bytes(), saved[relative])
+            baseline_ini = (output / name / ini).read_text()
+            self.assertNotIn('omegaBoostThreshold', baseline_ini)
+            boosted_ini = (boosted / ini).read_text()
+            override = '**.tcp.omegaBoostThreshold = 0.95\n'
+            self.assertEqual(boosted_ini.count(override), 1)
+            self.assertEqual(boosted_ini.replace(override, ''), baseline_ini)
             self.assertEqual({path: (root / path).read_bytes() for path in replay.inputs}, saved)
 
     def test_bypass_summary_matches_the_same_download_and_comparison_bin(self):
@@ -152,6 +167,14 @@ class WorkloadEvaluationTests(unittest.TestCase):
             self.assertEqual(opportunities[1]['delta_applied_bytes'], '')
             self.assertIn('| Omega_V5_Run3 | 0.40 | 0.24 | 8.00 | 100.00 | 72.00 |',
                           (output / 'summary.md').read_text())
+            summarize_bypass(output, diagnostic.BYPASS_BOOST.cases, boost_threshold=0.95)
+            summary = (output / 'summary.md').read_text()
+            self.assertIn('Omega boost gate: U < 0.95', summary)
+            self.assertIn('0 of 1 committed updates reported U ≥ 0.95', summary)
+            with (output / 'bypass_opportunities.csv').open() as stream:
+                omega_opportunity, = csv.DictReader(stream)
+            self.assertEqual(omega_opportunity['u_at_least_0_75'], '1')
+            self.assertEqual(omega_opportunity['u_at_or_above_boost_threshold'], '0')
 
     def test_handshake_diagnostic_distinguishes_explicit_drops_and_missing_receives(self):
         sent = dict(pair='0', rank='1', direction='forward', phase='SYN', flow_id='9', packet_tree_id='42',

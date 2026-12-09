@@ -244,12 +244,13 @@ def summarize(output, case_names):
     print(f'Wrote diagnostics summary to {output / "summary.md"}')
 
 
-def summarize_bypass(output, case_names):
+def summarize_bypass(output, case_names, boost_threshold=0.75):
     """Compare the same downloads and ranks over [32, 38) seconds."""
     bins = range(320, 380)
     seconds = len(bins) / 10
     report = ['# Experiment 2 bypass diagnostic', '',
-              'K=5, trial 3. Rates cover 32–38 s. New sender payload counts first transmissions. '
+              f'K=5, trial 3. Omega boost gate: U < {boost_threshold:g}. Rates cover 32–38 s. '
+              'New sender payload counts first transmissions. '
               'Earlier sends are tracked to exclude repeats.', '',
               '| Case | B+C new payload sent toward link 1 (Mb/s) | B+C new bypass payload (Mb/s) | A app goodput (Mb/s) | '
               'Link 1 wire rate (Mb/s) | Least-loaded bypass wire rate (Mb/s) |',
@@ -257,7 +258,7 @@ def summarize_bypass(output, case_names):
     candidates_table = []
     rank_table = []
     findings = []
-    mechanisms = ('updates', 'u_at_least_0_75', 'alpha_removed_bytes', 'omega_added_bytes',
+    mechanisms = ('updates', 'u_at_least_0_75', 'u_at_or_above_boost_threshold', 'alpha_removed_bytes', 'omega_added_bytes',
                   'delta_pending_bytes', 'delta_applied_bytes', 'delta_clipped_commits')
 
     def bin_index(value):
@@ -324,8 +325,10 @@ def summarize_bypass(output, case_names):
                 if key not in candidates:
                     continue
                 total = updates[key]
+                u = float(row['u'])
                 total['updates'] += 1
-                total['u_at_least_0_75'] += float(row['u']) >= 0.75
+                total['u_at_least_0_75'] += u >= 0.75
+                total['u_at_or_above_boost_threshold'] += u >= boost_threshold
                 for field in ('alpha_removed_bytes', 'omega_added_bytes', 'delta_pending_bytes', 'delta_applied_bytes'):
                     total[field] += int(Decimal(row[field]))
                 total['delta_clipped_commits'] += Decimal(row['delta_pending_bytes']) != int(row['delta_applied_bytes'])
@@ -341,9 +344,10 @@ def summarize_bypass(output, case_names):
         findings.append(f'- {name} matched {flow_count:,} unique downloads. The sender was window-limited at the bin end '
                         f'in {window_limited:,} of {len(candidates):,} matching bypass-rank bins.')
         if has_updates:
+            at_threshold = totals['u_at_or_above_boost_threshold']
             findings.append(f'- In the matching Omega bypass bins, Alpha removed {totals["alpha_removed_bytes"]:,} window bytes '
-                            f'and Omega added {totals["omega_added_bytes"]:,}. {totals["u_at_least_0_75"]:,} of '
-                            f'{totals["updates"]:,} committed updates reported U ≥ 0.75. Delta requested '
+                            f'and Omega added {totals["omega_added_bytes"]:,}. {at_threshold:,} of '
+                            f'{totals["updates"]:,} committed updates reported U ≥ {boost_threshold:g}. Delta requested '
                             f'{totals["delta_pending_bytes"]:+,} net bytes and applied {totals["delta_applied_bytes"]:+,}, '
                             f'and clipped {totals["delta_clipped_commits"]:,} commits at the sender window bounds.')
 
