@@ -47,11 +47,32 @@ class EvaluationRecorder : public cSimpleModule, public cListener
         uint32_t count = 0;
     };
 
+    struct WindowBin {
+        uint64_t commits = 0, boostProposals = 0, grants = 0, budgetClippedGrants = 0;
+        int64_t alphaRemoved = 0, appliedPositive = 0, appliedNegative = 0;
+        double requestedPositive = 0, requestedNegative = 0;
+
+        void add(const inet::tcp::MpOrbWindowUpdate& update)
+        {
+            ++commits;
+            boostProposals += update.omegaProposed > 0;
+            alphaRemoved += update.alphaRemoved;
+            grants += update.deltaGrants;
+            budgetClippedGrants += update.deltaBudgetClipped;
+            requestedPositive += std::max(0., update.deltaPendingWholeBytes);
+            requestedNegative += std::max(0., -update.deltaPendingWholeBytes);
+            const int64_t applied = static_cast<int64_t>(update.cwndAfter) - update.windowBeforeShuffle;
+            appliedPositive += std::max<int64_t>(0, applied);
+            appliedNegative += std::max<int64_t>(0, -applied);
+        }
+    };
+
     struct PathMetrics {
         ByteBins received;
         std::vector<MeanBin> rtt;
         std::vector<BoostBin> boost;
         std::vector<ShuffleBin> shuffle;
+        std::vector<WindowBin> windows;
         int tracedSubflow = -1;
         uint64_t lastPrintedCwnd = 0;
     };
@@ -70,6 +91,7 @@ class EvaluationRecorder : public cSimpleModule, public cListener
     std::vector<ByteBins> appBytes;
     std::vector<ByteBins> legacyRankBytes;
     std::vector<ByteBins> coreBytes;
+    std::vector<ByteBins> coreDrops;
     std::vector<ByteBins> accessBytes;
     std::vector<std::vector<PathMetrics>> paths;
     std::vector<std::vector<double>> nominalRates;
@@ -96,8 +118,9 @@ class EvaluationRecorder : public cSimpleModule, public cListener
         const bool pathMetrics = par("recordPathMetrics").boolValue();
         const bool mechanismA = par("recordMechanismA").boolValue();
         const bool mechanismB = par("recordMechanismB").boolValue();
+        const bool windowUpdates = par("recordWindowUpdates").boolValue();
         if (connections <= 0 || legacyRanks < 0 || interval <= 0 || end <= 0 ||
-                ((mechanismA || mechanismB) && !pathMetrics))
+                ((mechanismA || mechanismB) && !pathMetrics) || (windowUpdates && !mechanismA))
             throw cRuntimeError("Invalid evaluation endpoint recorder configuration");
         const auto bins = (end + interval - 1) / interval;
         auto *network = getParentModule();
@@ -107,6 +130,12 @@ class EvaluationRecorder : public cSimpleModule, public cListener
                     ->subscribe(inet::packetReceivedSignal, this);
         if (par("recordCoreLinks").boolValue())
             watchLinks("left", network->par("bottlenecks").intValue(), bins, coreBytes);
+        if (windowUpdates) {
+            coreDrops.assign(coreBytes.size(), ByteBins(bins));
+            for (size_t link = 0; link < coreDrops.size(); ++link)
+                network->getSubmodule("left", link)->getSubmodule("ppp", 0)->getSubmodule("queue")
+                        ->subscribe(inet::packetDroppedSignal, this);
+        }
         if (par("recordAccessLinks").boolValue())
             watchLinks("entry", connections, bins, accessBytes);
         if (!pathMetrics) {
@@ -143,6 +172,8 @@ class EvaluationRecorder : public cSimpleModule, public cListener
                     path.boost.resize(bins);
                 if (mechanismB)
                     path.shuffle.resize(bins);
+                if (windowUpdates)
+                    path.windows.resize(bins);
             }
             network->getSubmodule("server", connection)->getSubmodule("tcp")->subscribe(payloadSignal, this);
             auto *tcp = network->getSubmodule("client", connection)->getSubmodule("tcp");
@@ -189,15 +220,24 @@ class EvaluationRecorder : public cSimpleModule, public cListener
             // Count outgoing PPP frame bytes in the bin in which transmission starts.
             bytes.at(router->getIndex())[bin] += check_and_cast<inet::Packet *>(value)->getByteLength();
         }
+        else if (signal == inet::packetDroppedSignal) {
+            const auto *queue = check_and_cast<cModule *>(source);
+            const auto *router = queue->getParentModule()->getParentModule();
+            ++coreDrops.at(router->getIndex())[bin];
+        }
         else if (signal == inet::tcp::MpOrbSemiCoupledAlpha::windowUpdateSignal) {
             const auto *subflow = check_and_cast<const inet::tcp::SubflowConnection *>(source);
             auto *path = findPath(*subflow, true);
-            const auto bytes = check_and_cast<const inet::tcp::MpOrbWindowUpdate *>(value)->omegaRestored;
-            if (path && bytes > 0) {
+            if (!path)
+                return;
+            const auto& update = *check_and_cast<const inet::tcp::MpOrbWindowUpdate *>(value);
+            if (update.omegaRestored > 0) {
                 auto& boost = path->boost[bin];
-                boost.restoredBytes += bytes;
+                boost.restoredBytes += update.omegaRestored;
                 ++boost.restoredUpdates;
             }
+            if (!path->windows.empty())
+                path->windows[bin].add(update);
         }
     }
 
@@ -311,12 +351,19 @@ class EvaluationRecorder : public cSimpleModule, public cListener
                         << prefix << "_omega_boost_updates" << prefix << "_omega_applied_bytes" << prefix << "_omega_applied_updates";
                 if (!path.shuffle.empty())
                     out << prefix << "_delta_added_bps" << prefix << "_delta_removed_bps";
+                if (!path.windows.empty())
+                    out << prefix << "_window_commits" << prefix << "_boost_proposals" << prefix << "_alpha_removed_bytes"
+                        << prefix << "_delta_grants" << prefix << "_delta_budget_clipped_grants"
+                        << prefix << "_delta_requested_positive_bytes" << prefix << "_delta_requested_negative_bytes"
+                        << prefix << "_delta_applied_positive_bytes" << prefix << "_delta_applied_negative_bytes";
             }
         }
         for (size_t connection = 0; connection < nominalRates.size(); ++connection)
             out << ",connection_" << connection << "_nominal_tx_bps";
         for (size_t link = 1; link <= coreBytes.size(); ++link)
             out << ",link_" << link << "_tx_bytes";
+        for (size_t link = 1; link <= coreDrops.size(); ++link)
+            out << ",link_" << link << "_drop_packets";
         for (size_t link = 0; link < accessBytes.size(); ++link)
             out << ",access_" << link << "_tx_bytes";
         out << '\n';
@@ -344,11 +391,20 @@ class EvaluationRecorder : public cSimpleModule, public cListener
                     out << ',' << (shuffle.count ? shuffle.added / shuffle.count : 0)
                         << ',' << (shuffle.count ? shuffle.removed / shuffle.count : 0);
                 }
+                if (!path.windows.empty()) {
+                    const auto& window = path.windows[bin];
+                    out << ',' << window.commits << ',' << window.boostProposals << ',' << window.alphaRemoved
+                        << ',' << window.grants << ',' << window.budgetClippedGrants
+                        << ',' << window.requestedPositive << ',' << window.requestedNegative
+                        << ',' << window.appliedPositive << ',' << window.appliedNegative;
+                }
             }
         for (const auto& rates : nominalRates)
             out << ',' << rates[bin];
         for (const auto& bytes : coreBytes)
             out << ',' << bytes[bin];
+        for (const auto& drops : coreDrops)
+            out << ',' << drops[bin];
         for (const auto& bytes : accessBytes)
             out << ',' << bytes[bin];
         out << '\n';

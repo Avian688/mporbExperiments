@@ -11,6 +11,7 @@ simple EvaluationRecorder
         bool recordAccessLinks = default(false);
         bool recordMechanismA = default(false);
         bool recordMechanismB = default(false);
+        bool recordWindowUpdates = default(false);
         int passivePort = default(1000);
         double interval @unit(s) = default(100ms);
         string outputFile;

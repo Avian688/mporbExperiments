@@ -217,6 +217,7 @@ def config_lines(spec, controller, *, workload=False):
     if controller == 'OmegaNonEdgeDisjoint' and not pareto:
         raise ValueError('OmegaNonEdgeDisjoint is only available in Experiment 6')
     paths, rtts = spec['paths'], spec['rtts']
+    window_updates = spec.get('mechanism_window_updates', False)
     layout = [] if pareto else [f'*.routed = {"true" if experiment in ("4", "5") else "false"}',
                                f'*.accessMbps = {json.dumps(spec["access_mbps"])}',
                                f'*.rankSlots = {max(map(len, paths))}']
@@ -226,13 +227,16 @@ def config_lines(spec, controller, *, workload=False):
              f'*.recorder.numConnections = {spec["foreground"]}',
              '*.recorder.recordPathMetrics = true', '*.recorder.recordCoreLinks = true',
              f'*.recorder.recordAccessLinks = {"true" if experiment == "5" else "false"}',
-             f'*.recorder.recordMechanismA = {"true" if experiment == "A" else "false"}',
+             f'*.recorder.recordMechanismA = {"true" if experiment == "A" or window_updates else "false"}',
              f'*.recorder.recordMechanismB = {"true" if experiment == "B" else "false"}',
              f'*.recorder.outputFile = "results/{name}.staged.csv"',
              f'output-vector-file = "results/{name}.staged.vec"',
              f'output-scalar-file = "results/{name}.staged.sca"',
              f'*.scenarioManager.script = xmldoc("{spec["scenario"]}")',
              f'**.tcp.typename = "{tcp}"', f'**.tcp.tcpAlgorithmClass = "{algorithm}"']
+    if window_updates:
+        lines += ['*.recorder.recordWindowUpdates = true',
+                  f'**.tcp.omegaBoostThreshold = {spec["omega_boost_threshold"]:g}']
     if pareto:
         lines.append(f'*.configurator.config = xmldoc("{PARETO_ROUTES}")')
     if workload:

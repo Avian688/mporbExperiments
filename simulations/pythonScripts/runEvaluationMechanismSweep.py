@@ -13,6 +13,7 @@ import signal
 from tempfile import TemporaryDirectory
 
 import evaluation
+from plotEvaluation import allocation_error, fairness, finite_mean, one_second_rates, read_run, window_average, write_csv
 from plotEvaluationWorkload import summarize as summarize_workload
 from runEvaluation import interrupted, library_inputs, simulate
 from runEvaluationWorkload import NED, PROFILE, arrival_window, generate, offered_rates, read_profile
@@ -29,12 +30,14 @@ ROOT = SIM_DIR / 'experiments' / 'evaluationMechanismSweep'
 OUTPUTS = {'1': ROOT / 'experiment1-V40-38s', '2': ROOT / 'experiment2-V5-Run3-38s'}
 DEFAULT_SUITE = 'one-at-a-time'
 BOOST_SHUFFLE10 = 'boost-shuffle10'
+LONG_FLOWS = 'long-flows'
 SWEEPS = (
     ('delta_shuffle_fraction', 'ShuffleFraction', (0.05, 0.10, 0.15, 0.20)),
     ('omega_boost_threshold', 'BoostThreshold', (0.75, 0.80, 0.85, 0.90, 0.95)),
     ('delta_shuffle_threshold', 'ShuffleThreshold', (0.75, 0.80, 0.85, 0.90, 0.95)),
 )
 TRACE_FILES = ('sender_bins.csv', 'delivery_bins.csv', 'queue_bins.csv', 'window_updates.csv')
+SETTINGS = ('varied_parameter', 'parameter_value', *(parameter for parameter, _, _ in SWEEPS))
 
 
 def cases():
@@ -52,6 +55,15 @@ def sweep_cases(spec, suffix=''):
     return [baseline, *(dict(baseline, config=f'Omega_{label}{round(value * 100):02d}{suffix}',
                              varied_parameter=parameter, parameter_value=value, **{parameter: value})
                         for parameter, label, values in SWEEPS for value in values[1:])]
+
+
+def long_flow_cases():
+    spec = evaluation.scenario('1', 40, 1, DURATION, variant='static', handover=False)
+    spec.update(controller='Omega', scenario='scenarios/V40_Run1.xml', suite=LONG_FLOWS, mechanism_window_updates=True)
+    sweep = sweep_cases(spec)
+    sweep.append(dict(sweep[0], config='Omega_Boost095_Shuffle10', varied_parameter='combined',
+                      omega_boost_threshold=0.95, delta_shuffle_fraction=0.10))
+    return sweep
 
 
 def prepare_replay(staging, source, suite):
@@ -104,7 +116,10 @@ def prepare(output, source=None, *, suite=DEFAULT_SUITE):
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix='.mechanism-sweep-', dir=output.parent) as temporary:
         staging = Path(temporary) / 'sweep'
-        if source is None:
+        if suite == LONG_FLOWS:
+            specs = long_flow_cases()
+            evaluation.generate(staging, specs)
+        elif source is None:
             specs = cases()
             generate(staging, specs, read_profile())
         else:
@@ -115,6 +130,8 @@ def prepare(output, source=None, *, suite=DEFAULT_SUITE):
 
 def run_case(job):
     output, spec, binaries, signatures, timeout = job
+    if spec.get('suite') == LONG_FLOWS:
+        return simulate((output, spec, binaries, signatures, timeout, False), log_dir=output / 'logs')
     trace = output / 'trace' / spec['config']
     missing_trace = any(not (trace / name).is_file() for name in TRACE_FILES)
     return simulate((output, spec, binaries, signatures, timeout, missing_trace), workload_root=output.parent,
@@ -127,7 +144,6 @@ def comparison_rows(path, window, time_key='start_s'):
 
 
 def summarize(output, specs):
-    settings = ('varied_parameter', 'parameter_value', *(parameter for parameter, _, _ in SWEEPS))
     results, size_bands, path_rates, links = [], [], [], []
     for spec in specs:
         name = spec['config']
@@ -180,7 +196,7 @@ def summarize(output, specs):
             bypass = dict(BC_link1_new_payload_mbps=shared * to_mbps, BC_bypass_new_payload_mbps=other * to_mbps,
                           least_loaded_bypass_wire_mbps=min(metrics['wire_bytes'] for link, metrics in link_measures.items()
                                                            if link > 1) * to_mbps)
-        results.append(dict(config=name, **{key: spec[key] for key in settings},
+        results.append(dict(config=name, **{key: spec[key] for key in SETTINGS},
                             **{f'{label}_goodput_mbps': delivered[pair] * to_mbps for pair, label in enumerate(PAIRS)},
                             total_goodput_mbps=stats['goodput_mbps'], demand_jain=stats['mean_second_demand_jain'],
                             demand_r_fair=1 - stats['mean_second_demand_r_fair'], fairness_bins=stats['fairness_bins'],
@@ -193,12 +209,52 @@ def summarize(output, specs):
     print(f'Wrote mechanism sweep comparisons to {output}')
 
 
+def summarize_long_flows(output, specs):
+    results, path_rates, links = [], [], []
+    counters = ('window_commits', 'boost_proposals', 'omega_applied_updates', 'omega_applied_bytes',
+                'alpha_removed_bytes', 'delta_grants', 'delta_budget_clipped_grants',
+                'delta_requested_positive_bytes', 'delta_requested_negative_bytes',
+                'delta_applied_positive_bytes', 'delta_applied_negative_bytes')
+    for spec in specs:
+        name = spec['config']
+        if not (output / 'results' / f'{name}.complete.json').is_file():
+            raise ValueError(f'{name} has no completed run')
+        trace = read_run(output, spec)
+        seconds = one_second_rates(trace)
+        for phase, (start, end) in (('startup', (1, CAPTURE[0])), ('steady', COMPARISON)):
+            labels = dict(config=name, phase=phase, start_s=start, end_s=end)
+            in_window = (trace.start >= start) & (trace.end <= end)
+            rates = window_average(trace, trace.apps, start, end)
+            jain, ratio, r_fair = fairness(seconds[start:end])
+            wire = window_average(trace, trace.links, start, end)
+            totals = Counter()
+            for (pair, rank), fields in trace.ranks.items():
+                commits = {key: fields[key][in_window].sum() for key in counters}
+                totals.update(commits)
+                path_rates.append(dict(**labels, pair=PAIRS[pair], rank=rank, link=spec['paths'][pair][rank - 1] + 1,
+                                       tcp_payload_rx_mbps=window_average(trace, fields['rx_mbps'], start, end),
+                                       mean_rtt_ms=1e3 * window_average(trace, fields['rtt_s'], start, end), **commits))
+            if not totals['window_commits']:
+                raise ValueError(f'{name} recorded no window commits during {phase}')
+            for link, (rate, capacity) in enumerate(zip(wire, spec['capacities']), 1):
+                drops = trace.counters[f'link_{link}_drop_packets'][in_window].sum()
+                links.append(dict(**labels, link=link, wire_mbps=rate, utilization=rate / capacity, drops=int(drops)))
+            results.append(dict(**labels, **{key: spec[key] for key in SETTINGS},
+                                **{f'{label}_goodput_mbps': rate for label, rate in zip(PAIRS, rates)},
+                                total_goodput_mbps=rates.sum(), core_utilization=wire.sum() / sum(spec['capacities']),
+                                jain=finite_mean(jain), r_fair=1 - finite_mean(r_fair), goodput_ratio=finite_mean(ratio),
+                                allocation_error_pct=allocation_error(rates, spec['ideal']), **totals))
+    for name, table in (('summary', results), ('per_rank', path_rates), ('per_link', links)):
+        write_csv(output / f'{name}.csv', table)
+    print(f'Wrote long-flow mechanism sweep comparisons to {output}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--step', choices=('prepare', 'run', 'summarize', 'all'), default='prepare')
     parser.add_argument('--experiment', choices=OUTPUTS, default='1')
-    parser.add_argument('--suite', choices=(DEFAULT_SUITE, BOOST_SHUFFLE10), default=DEFAULT_SUITE,
-                        help='Use boost-shuffle10 for the two Experiment 2 boost thresholds at 10%% shuffling')
+    parser.add_argument('--suite', choices=(DEFAULT_SUITE, BOOST_SHUFFLE10, LONG_FLOWS), default=DEFAULT_SUITE,
+                        help='Use long-flows for bulk Experiment 1 or boost-shuffle10 for the matched Experiment 2 pair')
     parser.add_argument('--source', type=Path, default=SOURCE, help='Saved 300 s workload directory for Experiment 2')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--cores', type=int, default=1)
@@ -208,9 +264,11 @@ def main():
         parser.error('--cores and --timeout must be positive')
     if args.suite == BOOST_SHUFFLE10 and args.experiment != '2':
         parser.error('--suite boost-shuffle10 requires --experiment 2')
+    if args.suite == LONG_FLOWS and args.experiment != '1':
+        parser.error('--suite long-flows requires --experiment 1')
     default_output = OUTPUTS[args.experiment]
-    if args.suite == BOOST_SHUFFLE10:
-        default_output = default_output.with_name(f'{default_output.name}-{BOOST_SHUFFLE10}')
+    if args.suite != DEFAULT_SUITE:
+        default_output = default_output.with_name(f'{default_output.name}-{args.suite}')
     output = args.output.resolve() if args.output is not None else default_output
     source = args.source.resolve() if args.experiment == '2' else None
     try:
@@ -229,9 +287,12 @@ def main():
             binaries, signatures = library_inputs('Omega')
             jobs = [(output, spec, binaries, signatures, args.timeout) for spec in specs]
             parallel(run_case, jobs, args.cores)
-            if args.suite == BOOST_SHUFFLE10 and library_inputs('Omega')[1] != signatures:
+            if args.suite != DEFAULT_SUITE and library_inputs('Omega')[1] != signatures:
                 raise ValueError('The simulator build changed during the comparison. Rerun with a single build.')
-        summarize(output, specs)
+        if args.suite == LONG_FLOWS:
+            summarize_long_flows(output, specs)
+        else:
+            summarize(output, specs)
     except (OSError, RuntimeError, ValueError) as error:
         parser.exit(1, f'{error}\n')
 

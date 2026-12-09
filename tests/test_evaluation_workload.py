@@ -51,6 +51,34 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 self.assertEqual(config.count(f'deltaShuffleThreshold = {spec["delta_shuffle_threshold"]:g}'), 3)
                 self.assertEqual(config.count(f'deltaShuffleFraction = {spec["delta_shuffle_fraction"]:g}'), 3)
 
+    def test_long_flow_sweep_uses_native_backlogged_sessions_and_combined_case(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / 'long-flows'
+            mechanism_sweep.prepare(output, suite=mechanism_sweep.LONG_FLOWS)
+            specs = json.loads((output / 'matrix.json').read_text())
+            baseline, *variants, combined = specs
+            self.assertEqual(len(variants), 11)
+            self.assertEqual(baseline['starts'], mechanism_sweep.cases()[0]['starts'])
+            self.assertFalse(baseline['handover'])
+            self.assertEqual(baseline['ideal'], [80, 80, 80])
+            self.assertEqual((combined['omega_boost_threshold'], combined['delta_shuffle_fraction'],
+                              combined['delta_shuffle_threshold']), (0.95, 0.10, 0.75))
+            for variant in variants:
+                self.assertEqual({key for key in baseline if baseline[key] != variant[key]},
+                                 {'config', 'varied_parameter', 'parameter_value', variant['varied_parameter']})
+            self.assertFalse((output / 'arrivals').exists())
+            ini = (output / 'evaluation.ini').read_text()
+            self.assertNotIn('EvaluationWorkloadEndpoint', ini)
+            self.assertNotIn('EvaluationWorkloadHandshake', ini)
+            for spec in specs:
+                config = ini.split(f'[Config {spec["config"]}]\n', 1)[1].split('[Config ', 1)[0]
+                self.assertIn('sim-time-limit = 38s', config)
+                self.assertIn('*.recorder.recordWindowUpdates = true', config)
+                self.assertEqual(config.count('keepBacklogged = true'), 3)
+                self.assertIn(f'omegaBoostThreshold = {spec["omega_boost_threshold"]:g}', config)
+                self.assertEqual(config.count(f'deltaShuffleFraction = {spec["delta_shuffle_fraction"]:g}'), 3)
+                self.assertEqual(config.count(f'deltaShuffleThreshold = {spec["delta_shuffle_threshold"]:g}'), 3)
+
     def test_shared_arrival_file_and_opt_in_configuration(self):
         args = SimpleNamespace(values=None, protocols=('Omega', 'OmegaNonEdgeDisjoint'), trials=1, duration=44)
         specs = build_matrix(args, '6', None, False)

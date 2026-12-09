@@ -275,6 +275,26 @@ The two cases use boost thresholds `0.75` and `0.95`, a `0.75` shuffle gate, and
 and write the usual diagnostics under `experiment2-V5-Run3-38s-boost-shuffle10/`.
 Keep `--suite boost-shuffle10` when resuming with `--step run`.
 
+For three continuously backlogged MPTCP connections on static Experiment 1,
+rebuild `mporbExperiments` and run:
+
+```sh
+python3 runEvaluationMechanismSweep.py --experiment 1 --suite long-flows --step all --cores 4
+```
+
+All 13 runs use the native evaluation session and sink apps, fixed 50 ms base
+RTTs, the 40/100/100 Mb/s topology, `defaultCwnd`, staggered trial-1 starts,
+and a 38 s stop. Handovers are disabled. There is one baseline, eleven
+one-parameter variants, and one combined case with a `0.95` boost gate, a
+`0.75` shuffle gate and 10% shuffling.
+
+Results go under `experiment1-V40-38s-long-flows/` in the mechanism-sweep
+directory. The 100 ms counters include goodput, per-rank received payload and
+RTT, core utilization and drops, and committed Omega/Delta activity. The
+summary separates startup (1–8 s) from steady state (10–34 s), including
+fairness and deviation from the feasible 80/80/80 Mb/s allocation. Use
+`--step run` with the same suite to resume.
+
 ### Diagnosing a stalled workload run
 
 To retry the static 20 Mb/s LeoCC case, choose a diagnostics directory on the

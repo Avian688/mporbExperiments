@@ -74,7 +74,7 @@ def library_inputs(controller):
     return binaries, signatures
 
 
-def simulate(job, *, workload_root=None, workload_ned=None, diagnostics=None):
+def simulate(job, *, workload_root=None, workload_ned=None, diagnostics=None, log_dir=None):
     root, spec, binaries, signatures, timeout, rerun = job
     name = spec['config']
     output = root / 'results' / f'{name}.csv'
@@ -109,8 +109,10 @@ def simulate(job, *, workload_root=None, workload_ned=None, diagnostics=None):
     staged.unlink(missing_ok=True)
     if workload:
         staged_flows.unlink(missing_ok=True)
-    suite_root = workload_root if workload else ROOT
-    log = SIM_DIR / 'logs' / suite_root.name / root.relative_to(suite_root) / f'{name}.log'
+    if log_dir is None:
+        suite_root = workload_root if workload else ROOT
+        log_dir = SIM_DIR / 'logs' / suite_root.name / root.relative_to(suite_root)
+    log = log_dir / f'{name}.log'
     wait = None
     if diagnostics is not None:
         log, wait = diagnostics(root, spec, fingerprint, (staged, staged_flows))
