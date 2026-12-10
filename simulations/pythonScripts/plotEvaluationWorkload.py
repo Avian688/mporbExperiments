@@ -129,7 +129,7 @@ def summarize(root, spec, *, table_trials=None):
         complete = flows[mask & completed, 1]
         median, p95 = np.percentile(1000 * complete, [50, 95]) if len(complete) else (np.nan, np.nan)
         if table_trials is not None:
-            fct_moments.append(sample_moments(1000 * complete))
+            fct_moments.append(sample_moments(complete))
         fct.append(dict(config=name, controller=spec['controller'], value=spec['value'], trial=spec['trial'],
                         size_band=band, offered=int(mask.sum()), completed=len(complete), median_ms=median, p95_ms=p95))
     if table_trials is not None:
@@ -213,27 +213,25 @@ def saved_cases(root, configs, baseline_root=None):
     return cases
 
 
-def mean_spread(moments, *, seconds=False):
+def mean_spread(moments, *, decimals=1):
     count, total, squares = np.sum(moments, axis=0)
     if count == 0:
         return '—'
     mean = total / count
-    scale, decimals = (.001, 2) if seconds else (1., 1)
     if count == 1:
-        return f'{mean * scale:.{decimals}f}'
+        return f'{mean:.{decimals}f}'
     spread = np.sqrt(max(0., (squares - total * mean) / (count - 1)))
-    return f'{mean * scale:.{decimals}f} ± {spread * scale:.{decimals}f}'
+    return f'{mean:.{decimals}f} ± {spread:.{decimals}f}'
 
 
 def workload_tables(plt, output, table_trials, spec):
     from matplotlib.backends.backend_pdf import PdfPages
 
-    core_headers = ['Forward core\nutilisation (%)', 'Core loss\nrate (%)']
+    core_header = 'Forward core\nutilisation (%)'
     pair_labels = tuple('ABC'[:spec['foreground']])
-    compact_headers = ['Protocol', 'Short-flow FCT\n≤100 kB (ms)', 'Long-flow goodput\n>10 MB (Mb/s)', *core_headers]
-    detail_headers = ['Protocol', *(f'{size}\nFCT ({"ms" if index < 2 else "s"})'
-                                    for index, size in enumerate(SIZE_LABELS)),
-                      *(f'{pair} goodput\n>10 MB (Mb/s)' for pair in pair_labels), *core_headers]
+    compact_headers = ['Protocol', 'Short-flow FCT\n≤100 kB (s)', 'Long-flow goodput\n>10 MB (Mb/s)', core_header]
+    detail_headers = ['Protocol', *(f'{size}\nFCT (s)' for size in SIZE_LABELS),
+                      *(f'{pair} goodput\n>10 MB (Mb/s)' for pair in pair_labels), core_header]
 
     with (plt.rc_context({'text.usetex': False, 'pdf.fonttype': 42}),
           PdfPages(output / 'workload_summary_table.pdf') as compact,
@@ -244,14 +242,14 @@ def workload_tables(plt, output, table_trials, spec):
                 if point != value:
                     continue
                 name = PROTOCOLS[controller][2]
-                fct = [mean_spread([trial['fct'][index] for trial in trials], seconds=index >= 2)
+                fct = [mean_spread([trial['fct'][index] for trial in trials], decimals=3)
                        for index in range(len(SIZE_BANDS))]
                 goodput = mean_spread([trial['goodput'] for trial in trials])
                 pairs = [mean_spread([trial['pair_goodput'][pair] for trial in trials]) for pair in range(len(pair_labels))]
                 utilisation = finite_mean([trial['utilisation'] for trial in trials])
-                core = [f'{utilisation:.1f}' if np.isfinite(utilisation) else '—', '—']
-                compact_rows.append([name, fct[0], goodput, *core])
-                detail_rows.append([name, *fct, *pairs, *core])
+                core = f'{utilisation:.1f}' if np.isfinite(utilisation) else '—'
+                compact_rows.append([name, fct[0], goodput, core])
+                detail_rows.append([name, *fct, *pairs, core])
 
             if spec['experiment'] == '2':
                 label = f'K = {value}'
@@ -261,7 +259,7 @@ def workload_tables(plt, output, table_trials, spec):
                 label = f'Link 1 capacity {value} Mb/s'
             for pdf, headers, rows, width, first_column in (
                 (compact, compact_headers, compact_rows, 7.2, .20),
-                (detail, detail_headers, detail_rows, 12.5, .13),
+                (detail, detail_headers, detail_rows, 13.5, .13),
             ):
                 fig, ax = plt.subplots(figsize=(width, 1.25 + .29 * len(rows)))
                 ax.set_position([.02, .24, .96, .58])
@@ -284,7 +282,7 @@ def workload_tables(plt, output, table_trials, spec):
                         cell.set_text_props(ha='left')
                 fig.text(.02, .88, label, weight='bold', fontsize=10)
                 fig.text(.02, .13, 'Flow metrics are mean ± sample SD across completed downloads pooled over trials.', fontsize=8)
-                fig.text(.02, .07, 'Core utilisation uses available forward capacity in the arrival window. Core loss was not recorded.', fontsize=8)
+                fig.text(.02, .07, 'Core utilisation uses available forward capacity in the arrival window.', fontsize=8)
                 pdf.savefig(fig)
                 plt.close(fig)
 

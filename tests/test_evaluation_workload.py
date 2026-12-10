@@ -500,6 +500,7 @@ class WorkloadEvaluationTests(unittest.TestCase):
         self.assertAlmostEqual(workload_plots.available_core_mbits(spec, 20, 25), 240 * 5)
         # The first run has one completion and the second has two.
         self.assertEqual(workload_plots.mean_spread([[1, 2, 4], [2, 10, 52]]), '4.0 ± 2.0')
+        self.assertEqual(workload_plots.mean_spread([[2, .02, .00025]], decimals=3), '0.010 ± 0.007')
         self.assertEqual(workload_plots.mean_spread([[0, 0, 0]]), '—')
 
     def test_stall_captures_live_process_before_timeout(self):
