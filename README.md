@@ -93,6 +93,19 @@ the original selections to replot saved results. `--experiments`,
 `--protocols`, `--values`, `--trials` and `--experiment4-handover` select runs
 as in the bulk-transfer suite.
 
+Replot Experiments 1 and 2 with the tuned MPOrb runs and the saved baselines:
+
+```sh
+python3 runEvaluationWorkload.py --experiments 1 2 --step plot
+```
+
+The plotter reads tuned MPOrb results from `omega-shuffle10-boost095/` and can
+reuse other controllers from the original results directories. It checks that
+mixed runs have matching arrival and handover inputs. Figures go directly under
+`simulations/plots/evaluationWorkload/experiment1/` and `experiment2/`.
+Use `--legacy-results` with `--step plot` to regenerate the previous figures
+under `simulations/plots/evaluationWorkload/oldResults/`.
+
 Download sizes come from the [SpaceGEN](https://github.com/ConnectedSystemsLab/SpaceGEN)
 download model released with [StarCDN (SIGCOMM 2025)](https://doi.org/10.1145/3718958.3754345).
 The bundled 66-point distribution comes from `data/downloads/correlation.txt`
@@ -448,12 +461,13 @@ The numbered Omega benchmarks use 10% Delta shuffling, a shuffle gate of
 The shared-link Omega variant in Experiment 6 uses the same settings as Omega.
 Experiments A and B pin the historical 5% shuffle fraction and `0.75` gates.
 
-Inputs, results, logs and figures for new runs use
+Inputs, results, logs and bulk-transfer figures for new runs use
 `evaluation/omega-shuffle10-boost095/experimentX/<mode>/<duration>s/` beneath
 their respective simulation directories. The workload runner uses the same
 layout under `evaluationWorkload`, followed by `load<load>-sigma<sigma>/`.
-Use `--step plot --legacy-results` with either runner to plot results in the
-original directories. A/B use `clean` and Experiments 2 and 5 use `handover`.
+Workload figures for Experiments 1 and 2 use the standard plot folders described
+above. Use `--step plot --legacy-results` with either runner to plot earlier
+results. A/B use `clean` and Experiments 2 and 5 use `handover`.
 Experiments 1, 3 and 4 include the variant in `<mode>`. The two Experiment 1
 variants use `static-handover` and `dynamic-handover`. The new matrix requires
 fresh endpoint CSVs. Combined figures also have standalone PDF panels.

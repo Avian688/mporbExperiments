@@ -3,6 +3,7 @@
 import csv
 import json
 from collections import defaultdict
+from filecmp import cmp
 
 import numpy as np
 
@@ -151,29 +152,61 @@ def sweep_plot(plt, output, rows, metric, xlabel, ylabel, *, show_trial_spread=F
     save_pdf(plt, fig, output)
 
 
-def plot(root, output, configs):
+def saved_cases(root, configs, baseline_root=None):
+    matrices = {}
+    for source in (root, baseline_root):
+        if source is None:
+            continue
+        manifest = source / 'matrix.json'
+        if manifest.is_file():
+            matrices[source] = {spec['config']: spec for spec in json.loads(manifest.read_text(encoding='utf-8'))}
+
+    cases, missing = [], []
+    for name in configs:
+        for source, matrix in matrices.items():
+            spec = matrix.get(name)
+            if spec is None or (source == baseline_root and spec['controller'] == 'Omega'):
+                continue
+            if all((source / 'results' / f'{name}{suffix}').is_file() for suffix in ('.csv', '.flows.csv')):
+                cases.append((source, spec))
+                break
+        else:
+            missing.append(name)
+    if missing:
+        raise ValueError(f'{root}: missing saved results for {", ".join(missing)}')
+
+    matched = {}
+    fields = ('capacities', 'paths', 'rtts', 'duration', 'arrival_window_s', 'offered_mbps_by_pair')
+    for source, spec in cases:
+        other_source, other = matched.setdefault((spec['value'], spec['trial']), (source, spec))
+        if source != other_source and (any(spec[field] != other[field] for field in fields) or
+                                       any(not cmp(source / spec[key], other_source / other[key], shallow=False)
+                                           for key in ('arrivals', 'scenario'))):
+            raise ValueError(f'{spec["config"]} and {other["config"]} have different saved workloads or scenarios')
+    return cases
+
+
+def plot(root, output, configs, *, baseline_root=None):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
 
-    matrix = {spec['config']: spec for spec in json.loads((root / 'matrix.json').read_text(encoding='utf-8'))}
-    if missing := set(configs).difference(matrix):
-        raise ValueError(f'{root}: missing run inputs for {", ".join(sorted(missing))}')
-    specs = [matrix[config] for config in configs]
+    cases = saved_cases(root, configs, baseline_root)
     output.mkdir(parents=True, exist_ok=True)
     summaries, fcts = [], []
     series = defaultdict(list)
-    for spec in specs:
-        summary, fct, edges, traces = summarize(root, spec)
+    for source, spec in cases:
+        summary, fct, edges, traces = summarize(source, spec)
         summaries.append(summary)
         fcts.extend(fct)
         for metric, values in traces.items():
             series[metric, spec['controller']].append(values)
     write_csv(output / 'runs.csv', summaries)
     write_csv(output / 'fct_by_size.csv', fcts)
-    experiment = specs[0]['experiment']
+    _, first = cases[0]
+    experiment = first['experiment']
     xlabel = SWEEP_LABELS.get(experiment, 'Connections per group')
-    if specs[0]['variant'] == 'dynamic':
+    if first['variant'] == 'dynamic':
         xlabel = 'Initial link 1 capacity (Mbps)'
     with plot_style(aggregate=True):
         sweep_plot(plt, output / 'goodput', summaries, 'goodput_mbps', xlabel, 'Aggregate goodput (Mbps)')
@@ -197,7 +230,7 @@ def plot(root, output, configs):
                 if key == metric:
                     label, color = PROTOCOLS[controller][2:]
                     ax.stairs(finite_mean(samples), edges, baseline=None, color=color, label=label)
-            ax.axvline(specs[0]['join'], color='0.4', linestyle=':', label='Red adds second path')
+            ax.axvline(first['join'], color='0.4', linestyle=':', label='Red adds second path')
             ax.set(xlabel='Time (s)', ylabel=ylabel, xlim=(0, edges[-1]), ylim=(0, None))
             ax.grid(alpha=.2)
             top_legend(ax)

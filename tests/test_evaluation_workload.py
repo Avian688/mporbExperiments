@@ -437,6 +437,59 @@ class WorkloadEvaluationTests(unittest.TestCase):
             for figure in ('demand_fairness', 'demand_fairness_r_fair', 'long_flow_goodput'):
                 self.assertTrue((output / f'{figure}.pdf').is_file())
 
+    def test_replot_mixes_tuned_omega_and_saved_baselines_in_the_standard_plot_folder(self):
+        with TemporaryDirectory() as directory:
+            sim_dir = Path(directory)
+            results = sim_dir / 'experiments' / 'evaluationWorkload'
+            relative = Path('experiment2/handover/12s/load0.85-sigma1')
+            old = results / relative
+            tuned = results / evaluation.OMEGA_PROFILE / relative
+            plots = sim_dir / 'plots' / 'evaluationWorkload'
+            archive = plots / 'oldResults' / relative
+            archive.mkdir(parents=True)
+            (archive / 'runs.csv').write_text('archived plots')
+            names = ('Omega_V2_Run1', 'OrbUncoupled_V2_Run1')
+            spec = evaluation.scenario('2', 2, 1, duration=12)
+            spec.update(arrivals='arrivals.csv', scenario='scenario.xml', arrival_window_s=[2, 10],
+                        offered_mbps_by_pair=workload.offered_rates(spec, .85))
+            flow_header = ('flow_id,pair,offered_bytes,delivered_bytes,arrival_s,'
+                           'established_s,completion_s,failure_s\n')
+            for root, cases in ((old, {names[0]: 10, names[1]: 8}), (tuned, {names[0]: 6})):
+                (root / 'results').mkdir(parents=True)
+                (root / spec['arrivals']).write_text('id,start_s,server,client,bytes,port_slot\n1,2,0,0,12000000,0\n')
+                (root / spec['scenario']).write_text('<scenario/>\n')
+                matrix = [dict(spec, config=name, controller=name.split('_')[0]) for name in cases]
+                (root / 'matrix.json').write_text(json.dumps(matrix))
+                for name, completion in cases.items():
+                    (root / 'results' / f'{name}.csv').write_text(
+                        'start_s,end_s,pair_0_app_bytes,pair_1_app_bytes,pair_2_app_bytes,'
+                        'link_1_wire_bytes,link_2_wire_bytes\n0,2,0,0,0,0,0\n'
+                        '2,10,12000000,0,0,12000000,0\n10,12,0,0,0,0,0\n')
+                    (root / 'results' / f'{name}.flows.csv').write_text(
+                        f'{flow_header}1,0,12000000,12000000,2,2,{completion},-1\n')
+
+            argv = ['runEvaluationWorkload.py', '--experiments', '2', '--values', '2', '--trials', '1',
+                    '--duration', '12', '--protocols', 'Omega', 'OrbUncoupled', '--step', 'plot']
+            with (patch.object(workload, 'ROOT', results), patch.object(workload, 'SIM_DIR', sim_dir),
+                  patch.object(sys, 'argv', argv), patch.object(workload, 'generate') as generate,
+                  patch.object(workload, 'library_inputs') as libraries, patch.object(workload, 'parallel') as parallel):
+                workload.main()
+                for simulation_action in (generate, libraries, parallel):
+                    simulation_action.assert_not_called()
+            with (plots / relative / 'runs.csv').open(newline='') as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual([(row['config'], float(row['long_flow_mean_goodput_mbps'])) for row in rows],
+                             [(names[0], 24), (names[1], 16)])
+            self.assertTrue((plots / relative / 'goodput.pdf').is_file())
+            self.assertEqual((archive / 'runs.csv').read_text(), 'archived plots')
+
+            (old / spec['scenario']).write_text('<scenario><at t="15s"/></scenario>\n')
+            with self.assertRaisesRegex(ValueError, 'different saved workloads or scenarios'):
+                workload_plots.saved_cases(tuned, names, old)
+            (tuned / 'results' / f'{names[0]}.flows.csv').unlink()
+            with self.assertRaisesRegex(ValueError, f'missing saved results for {names[0]}'):
+                workload_plots.saved_cases(tuned, names, old)
+
     def test_stall_captures_live_process_before_timeout(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

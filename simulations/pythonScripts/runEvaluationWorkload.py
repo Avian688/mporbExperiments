@@ -185,8 +185,10 @@ def main():
                   for controller in dict.fromkeys(spec['controller'] for specs in matrix.values() for spec in specs)}
     for (experiment, variant, handover), specs in matrix.items():
         mode = evaluation.directory(experiment, variant, handover, args.duration,
-                                    legacy_results=args.legacy_results).relative_to(evaluation.ROOT)
-        root = ROOT / mode / f'load{args.load:g}-sigma{args.arrival_sigma:g}'
+                                    legacy_results=True).relative_to(evaluation.ROOT)
+        relative = mode / f'load{args.load:g}-sigma{args.arrival_sigma:g}'
+        saved_root = ROOT / relative
+        root = saved_root if args.legacy_results else ROOT / evaluation.OMEGA_PROFILE / relative
         print(f'Experiment {experiment}: {len(specs)} runs, {root}', flush=True)
         if args.dry_run:
             for spec in specs:
@@ -205,7 +207,17 @@ def main():
             parallel(run_workload, jobs, args.cores)
         if args.step in ('all', 'plot'):
             from plotEvaluationWorkload import plot
-            plot(root, SIM_DIR / 'plots' / ROOT.name / root.relative_to(ROOT), [spec['config'] for spec in specs])
+            plots = SIM_DIR / 'plots' / ROOT.name
+            baseline_root = None
+            if experiment in ('1', '2'):
+                if args.legacy_results:
+                    plots /= 'oldResults'
+                else:
+                    baseline_root = saved_root
+                output = plots / relative
+            else:
+                output = plots / root.relative_to(ROOT)
+            plot(root, output, [spec['config'] for spec in specs], baseline_root=baseline_root)
 
 
 if __name__ == '__main__':
