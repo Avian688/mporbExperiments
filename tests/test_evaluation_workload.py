@@ -481,6 +481,8 @@ class WorkloadEvaluationTests(unittest.TestCase):
             self.assertEqual([(row['config'], float(row['long_flow_mean_goodput_mbps'])) for row in rows],
                              [(names[0], 24), (names[1], 16)])
             self.assertTrue((plots / relative / 'goodput.pdf').is_file())
+            for filename in ('workload_summary_table.pdf', 'workload_breakdown_table.pdf'):
+                self.assertTrue((plots / relative / filename).is_file())
             self.assertEqual((archive / 'runs.csv').read_text(), 'archived plots')
 
             (old / spec['scenario']).write_text('<scenario><at t="15s"/></scenario>\n')
@@ -489,6 +491,16 @@ class WorkloadEvaluationTests(unittest.TestCase):
             (tuned / 'results' / f'{names[0]}.flows.csv').unlink()
             with self.assertRaisesRegex(ValueError, f'missing saved results for {names[0]}'):
                 workload_plots.saved_cases(tuned, names, old)
+
+    def test_table_stats_use_available_capacity_and_pool_flows(self):
+        spec = dict(capacities=[20, 100, 100], events=[dict(down=15, up=15.1, capacities=[40, 100, 100]),
+                                                      dict(down=30, up=30.2, capacities=[60, 100, 100])])
+        self.assertAlmostEqual(workload_plots.available_core_mbits(spec, 2, 35),
+                               220 * 13 + 240 * 14.9 + 260 * 4.8)
+        self.assertAlmostEqual(workload_plots.available_core_mbits(spec, 20, 25), 240 * 5)
+        # The first run has one completion and the second has two.
+        self.assertEqual(workload_plots.mean_spread([[1, 2, 4], [2, 10, 52]]), '4.0 ± 2.0')
+        self.assertEqual(workload_plots.mean_spread([[0, 0, 0]]), '—')
 
     def test_stall_captures_live_process_before_timeout(self):
         with TemporaryDirectory() as directory:

@@ -15,6 +15,7 @@ from plotStyle import plot_style
 LONG_FLOW_MIN_BYTES = 10_000_000
 SIZE_BANDS = ((0, 100_000, 'up_to_100kB'), (100_000, 1_000_000, '100kB_to_1MB'),
               (1_000_000, LONG_FLOW_MIN_BYTES, '1MB_to_10MB'), (LONG_FLOW_MIN_BYTES, None, 'over_10MB'))
+SIZE_LABELS = ('≤100 kB', '100 kB–1 MB', '1–10 MB', '>10 MB')
 
 
 def flow_metrics(root, spec, starts, ends):
@@ -40,7 +41,7 @@ def flow_metrics(root, spec, starts, ends):
                 continue
             end = complete if complete >= arrival else failure if failure >= arrival else spec['duration']
             intervals[pair].append((arrival, end))
-            size_and_fct.append((size, complete - arrival if complete >= arrival else np.nan))
+            size_and_fct.append((size, complete - arrival if complete >= arrival else np.nan, pair))
             delivered += actual_bytes
 
     demand = np.zeros((len(starts), len(intervals)))
@@ -56,10 +57,25 @@ def flow_metrics(root, spec, starts, ends):
             first = np.searchsorted(ends, left, side='right')
             last = np.searchsorted(starts, right)
             demand[first:last, pair] += np.minimum(ends[first:last], right) - np.maximum(starts[first:last], left)
-    return np.asarray(size_and_fct, dtype=float).reshape((-1, 2)), delivered, demand
+    return np.asarray(size_and_fct, dtype=float).reshape((-1, 3)), delivered, demand
 
 
-def summarize(root, spec):
+def available_core_mbits(spec, start, end):
+    capacity = sum(spec['capacities'])
+    available = 0.
+    for event in spec['events']:
+        available += capacity * max(0., min(end, event['down']) - start)
+        start = max(start, event['up'])
+        if 'capacities' in event:
+            capacity = sum(event['capacities'])
+    return available + capacity * max(0., end - start)
+
+
+def sample_moments(values):
+    return np.array([values.size, values.sum(), np.dot(values, values)])
+
+
+def summarize(root, spec, *, table_trials=None):
     name = spec['config']
     with (root / 'results' / f'{name}.csv').open(newline='', encoding='utf-8') as stream:
         reader = csv.reader(stream)
@@ -94,24 +110,35 @@ def summarize(root, spec):
         raise ValueError(f'{name}: arrival window contains no whole one-second bins')
     completed = np.isfinite(flows[:, 1])
     long_flows = flows[(flows[:, 0] > LONG_FLOW_MIN_BYTES) & completed & (flows[:, 1] > 0)]
+    long_rates = long_flows[:, 0] * 8e-6 / long_flows[:, 1]
     summary = dict(config=name, value=spec['value'], trial=spec['trial'], controller=spec['controller'],
                    offered_mbps=sum(spec['offered_mbps_by_pair']),
                    goodput_mbps=apps[measuring].sum() * 8e-6 / measured_seconds,
                    forward_core_wire_mbps=links[measuring].sum() * 8e-6 / measured_seconds,
                    mean_second_demand_jain=finite_mean(jain[measuring]),
                    mean_second_demand_r_fair=finite_mean(r_fair[measuring]),
-                   long_flow_mean_goodput_mbps=finite_mean(long_flows[:, 0] * 8e-6 / long_flows[:, 1]),
+                   long_flow_mean_goodput_mbps=finite_mean(long_rates),
                    fairness_bins=int((valid_fairness & measuring).sum()), flows=len(flows),
                    completed=int(completed.sum()))
     fct = []
+    fct_moments = []
     for lower, upper, band in SIZE_BANDS:
         mask = flows[:, 0] > lower
         if upper is not None:
             mask &= flows[:, 0] <= upper
         complete = flows[mask & completed, 1]
         median, p95 = np.percentile(1000 * complete, [50, 95]) if len(complete) else (np.nan, np.nan)
+        if table_trials is not None:
+            fct_moments.append(sample_moments(1000 * complete))
         fct.append(dict(config=name, controller=spec['controller'], value=spec['value'], trial=spec['trial'],
                         size_band=band, offered=int(mask.sum()), completed=len(complete), median_ms=median, p95_ms=p95))
+    if table_trials is not None:
+        capacity = available_core_mbits(spec, starts[measuring][0], ends[measuring][-1])
+        table_trials[spec['value'], spec['controller']].append(dict(
+            fct=fct_moments, goodput=sample_moments(long_rates),
+            pair_goodput=[sample_moments(long_rates[long_flows[:, 2] == pair]) for pair in range(spec['foreground'])],
+            utilisation=100 * (links[measuring].sum() * 8e-6) / capacity if capacity > 0 else np.nan,
+        ))
     traces = {}
     if spec['experiment'] == '6':
         blue = spec['value']
@@ -186,6 +213,82 @@ def saved_cases(root, configs, baseline_root=None):
     return cases
 
 
+def mean_spread(moments, *, seconds=False):
+    count, total, squares = np.sum(moments, axis=0)
+    if count == 0:
+        return '—'
+    mean = total / count
+    scale, decimals = (.001, 2) if seconds else (1., 1)
+    if count == 1:
+        return f'{mean * scale:.{decimals}f}'
+    spread = np.sqrt(max(0., (squares - total * mean) / (count - 1)))
+    return f'{mean * scale:.{decimals}f} ± {spread * scale:.{decimals}f}'
+
+
+def workload_tables(plt, output, table_trials, spec):
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    core_headers = ['Forward core\nutilisation (%)', 'Core loss\nrate (%)']
+    pair_labels = tuple('ABC'[:spec['foreground']])
+    compact_headers = ['Protocol', 'Short-flow FCT\n≤100 kB (ms)', 'Long-flow goodput\n>10 MB (Mb/s)', *core_headers]
+    detail_headers = ['Protocol', *(f'{size}\nFCT ({"ms" if index < 2 else "s"})'
+                                    for index, size in enumerate(SIZE_LABELS)),
+                      *(f'{pair} goodput\n>10 MB (Mb/s)' for pair in pair_labels), *core_headers]
+
+    with (plt.rc_context({'text.usetex': False, 'pdf.fonttype': 42}),
+          PdfPages(output / 'workload_summary_table.pdf') as compact,
+          PdfPages(output / 'workload_breakdown_table.pdf') as detail):
+        for value in sorted({value for value, _ in table_trials}):
+            compact_rows, detail_rows = [], []
+            for (point, controller), trials in table_trials.items():
+                if point != value:
+                    continue
+                name = PROTOCOLS[controller][2]
+                fct = [mean_spread([trial['fct'][index] for trial in trials], seconds=index >= 2)
+                       for index in range(len(SIZE_BANDS))]
+                goodput = mean_spread([trial['goodput'] for trial in trials])
+                pairs = [mean_spread([trial['pair_goodput'][pair] for trial in trials]) for pair in range(len(pair_labels))]
+                utilisation = finite_mean([trial['utilisation'] for trial in trials])
+                core = [f'{utilisation:.1f}' if np.isfinite(utilisation) else '—', '—']
+                compact_rows.append([name, fct[0], goodput, *core])
+                detail_rows.append([name, *fct, *pairs, *core])
+
+            if spec['experiment'] == '2':
+                label = f'K = {value}'
+            elif spec['variant'] == 'dynamic':
+                label = f'Initial link 1 capacity {value} Mb/s (dynamic sweep)'
+            else:
+                label = f'Link 1 capacity {value} Mb/s'
+            for pdf, headers, rows, width, first_column in (
+                (compact, compact_headers, compact_rows, 7.2, .20),
+                (detail, detail_headers, detail_rows, 12.5, .13),
+            ):
+                fig, ax = plt.subplots(figsize=(width, 1.25 + .29 * len(rows)))
+                ax.set_position([.02, .24, .96, .58])
+                ax.set_axis_off()
+                widths = [first_column] + [(1 - first_column) / (len(headers) - 1)] * (len(headers) - 1)
+                table = ax.table(cellText=rows, colLabels=headers, colWidths=widths, cellLoc='center',
+                                 bbox=[0, 0, 1, 1])
+                table.auto_set_font_size(False)
+                table.set_fontsize(9)
+                for (row, column), cell in table.get_celld().items():
+                    cell.set_linewidth(.35)
+                    cell.set_edgecolor('#aab6c3')
+                    if row == 0:
+                        cell.set_facecolor('#d7e7f6')
+                        cell.set_text_props(weight='bold')
+                        cell.set_height(1.65 * cell.get_height())
+                    elif row % 2 == 0:
+                        cell.set_facecolor('#f4f7fa')
+                    if column == 0:
+                        cell.set_text_props(ha='left')
+                fig.text(.02, .88, label, weight='bold', fontsize=10)
+                fig.text(.02, .13, 'Flow metrics are mean ± sample SD across completed downloads pooled over trials.', fontsize=8)
+                fig.text(.02, .07, 'Core utilisation uses available forward capacity in the arrival window. Core loss was not recorded.', fontsize=8)
+                pdf.savefig(fig)
+                plt.close(fig)
+
+
 def plot(root, output, configs, *, baseline_root=None):
     import matplotlib
     matplotlib.use('Agg')
@@ -195,20 +298,23 @@ def plot(root, output, configs, *, baseline_root=None):
     output.mkdir(parents=True, exist_ok=True)
     summaries, fcts = [], []
     series = defaultdict(list)
+    _, first = cases[0]
+    experiment = first['experiment']
+    table_trials = defaultdict(list) if experiment in ('1', '2') else None
     for source, spec in cases:
-        summary, fct, edges, traces = summarize(source, spec)
+        summary, fct, edges, traces = summarize(source, spec, table_trials=table_trials)
         summaries.append(summary)
         fcts.extend(fct)
         for metric, values in traces.items():
             series[metric, spec['controller']].append(values)
     write_csv(output / 'runs.csv', summaries)
     write_csv(output / 'fct_by_size.csv', fcts)
-    _, first = cases[0]
-    experiment = first['experiment']
     xlabel = SWEEP_LABELS.get(experiment, 'Connections per group')
     if first['variant'] == 'dynamic':
         xlabel = 'Initial link 1 capacity (Mbps)'
     with plot_style(aggregate=True):
+        if table_trials:
+            workload_tables(plt, output, table_trials, first)
         sweep_plot(plt, output / 'goodput', summaries, 'goodput_mbps', xlabel, 'Aggregate goodput (Mbps)')
         sweep_plot(plt, output / 'demand_fairness', summaries, 'mean_second_demand_jain', xlabel,
                    "Jain's fairness (pairs with demand)")
