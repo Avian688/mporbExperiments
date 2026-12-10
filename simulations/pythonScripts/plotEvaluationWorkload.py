@@ -138,6 +138,7 @@ def summarize(root, spec, *, table_trials=None):
             fct=fct_moments, goodput=sample_moments(long_rates),
             pair_goodput=[sample_moments(long_rates[long_flows[:, 2] == pair]) for pair in range(spec['foreground'])],
             utilisation=100 * (links[measuring].sum() * 8e-6) / capacity if capacity > 0 else np.nan,
+            offered=summary['flows'], completed=summary['completed'],
         ))
     traces = {}
     if spec['experiment'] == '6':
@@ -230,7 +231,7 @@ def workload_tables(plt, output, table_trials, spec):
     core_header = 'Forward core\nutilisation (%)'
     pair_labels = tuple('ABC'[:spec['foreground']])
     compact_headers = ['Protocol', 'Short-flow FCT\n≤100 kB (s)', 'Long-flow goodput\n>10 MB (Mb/s)', core_header]
-    detail_headers = ['Protocol', *(f'{size}\nFCT (s)' for size in SIZE_LABELS),
+    detail_headers = ['Protocol', *(f'{size}\nFCT (s)' for size in SIZE_LABELS), 'Downloads\ncompleted (%)',
                       *(f'{pair} goodput\n>10 MB (Mb/s)' for pair in pair_labels), core_header]
 
     with (plt.rc_context({'text.usetex': False, 'pdf.fonttype': 42}),
@@ -248,8 +249,11 @@ def workload_tables(plt, output, table_trials, spec):
                 pairs = [mean_spread([trial['pair_goodput'][pair] for trial in trials]) for pair in range(len(pair_labels))]
                 utilisation = finite_mean([trial['utilisation'] for trial in trials])
                 core = f'{utilisation:.1f}' if np.isfinite(utilisation) else '—'
+                offered = sum(trial['offered'] for trial in trials)
+                completed = sum(trial['completed'] for trial in trials)
+                completion = f'{100 * completed / offered:.3f}' if offered else '—'
                 compact_rows.append([name, fct[0], goodput, core])
-                detail_rows.append([name, *fct, *pairs, core])
+                detail_rows.append([name, *fct, completion, *pairs, core])
 
             if spec['experiment'] == '2':
                 label = f'K = {value}'

@@ -438,6 +438,8 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 self.assertTrue((output / f'{figure}.pdf').is_file())
 
     def test_replot_mixes_tuned_omega_and_saved_baselines_in_the_standard_plot_folder(self):
+        from matplotlib.axes import Axes
+
         with TemporaryDirectory() as directory:
             sim_dir = Path(directory)
             results = sim_dir / 'experiments' / 'evaluationWorkload'
@@ -456,26 +458,36 @@ class WorkloadEvaluationTests(unittest.TestCase):
                            'established_s,completion_s,failure_s\n')
             for root, cases in ((old, {names[0]: 10, names[1]: 8}), (tuned, {names[0]: 6})):
                 (root / 'results').mkdir(parents=True)
-                (root / spec['arrivals']).write_text('id,start_s,server,client,bytes,port_slot\n1,2,0,0,12000000,0\n')
+                (root / spec['arrivals']).write_text('id,start_s,server,client,bytes,port_slot\n'
+                                                    '1,2,0,0,12000000,0\n2,3,1,1,1000,0\n')
                 (root / spec['scenario']).write_text('<scenario/>\n')
                 matrix = [dict(spec, config=name, controller=name.split('_')[0]) for name in cases]
                 (root / 'matrix.json').write_text(json.dumps(matrix))
                 for name, completion in cases.items():
+                    short_bytes = 1000 if name == names[1] else 0
+                    short_completion = 7 if short_bytes else -1
                     (root / 'results' / f'{name}.csv').write_text(
                         'start_s,end_s,pair_0_app_bytes,pair_1_app_bytes,pair_2_app_bytes,'
                         'link_1_wire_bytes,link_2_wire_bytes\n0,2,0,0,0,0,0\n'
-                        '2,10,12000000,0,0,12000000,0\n10,12,0,0,0,0,0\n')
+                        f'2,10,12000000,{short_bytes},0,12000000,{short_bytes}\n10,12,0,0,0,0,0\n')
                     (root / 'results' / f'{name}.flows.csv').write_text(
-                        f'{flow_header}1,0,12000000,12000000,2,2,{completion},-1\n')
+                        f'{flow_header}1,0,12000000,12000000,2,2,{completion},-1\n'
+                        f'2,1,1000,{short_bytes},3,3,{short_completion},-1\n')
 
             argv = ['runEvaluationWorkload.py', '--experiments', '2', '--values', '2', '--trials', '1',
                     '--duration', '12', '--protocols', 'Omega', 'OrbUncoupled', '--step', 'plot']
             with (patch.object(workload, 'ROOT', results), patch.object(workload, 'SIM_DIR', sim_dir),
                   patch.object(sys, 'argv', argv), patch.object(workload, 'generate') as generate,
-                  patch.object(workload, 'library_inputs') as libraries, patch.object(workload, 'parallel') as parallel):
+                  patch.object(workload, 'library_inputs') as libraries, patch.object(workload, 'parallel') as parallel,
+                  patch.object(Axes, 'table', autospec=True, side_effect=Axes.table) as table):
                 workload.main()
                 for simulation_action in (generate, libraries, parallel):
                     simulation_action.assert_not_called()
+                compact, detail = (call.kwargs for call in table.call_args_list)
+                header = 'Downloads\ncompleted (%)'
+                self.assertNotIn(header, compact['colLabels'])
+                column = detail['colLabels'].index(header)
+                self.assertEqual([row[column] for row in detail['cellText']], ['50.000', '100.000'])
             with (plots / relative / 'runs.csv').open(newline='') as stream:
                 rows = list(csv.DictReader(stream))
             self.assertEqual([(row['config'], float(row['long_flow_mean_goodput_mbps'])) for row in rows],

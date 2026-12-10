@@ -144,8 +144,9 @@ TCP payload on Red's added path over time.
 Experiments 1 and 2 also produce `workload_summary_table.pdf` and
 `workload_breakdown_table.pdf`, with one page per selected sweep point. The
 summary reports FCT for downloads of at most 100 kB and goodput for downloads
-over 10 MB. The breakdown reports FCT for all four size bands and goodput for
-downloads over 10 MB separately for A, B and C. Both tables report FCT in
+over 10 MB. The breakdown reports FCT for all four size bands, the percentage
+of offered downloads completed across trials, and goodput for downloads over
+10 MB separately for A, B and C. Both tables report FCT in
 seconds. Flow metrics show the mean and sample standard deviation for
 completed downloads pooled across trials.
 Forward-core utilisation divides forward wire bits by capacity available
