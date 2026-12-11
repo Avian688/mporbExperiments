@@ -297,6 +297,46 @@ class WorkloadEvaluationTests(unittest.TestCase):
             self.assertEqual(second.replace(boosted, baseline).replace('omegaBoostThreshold = 0.95',
                                                                        'omegaBoostThreshold = 0.75'), first)
 
+    def test_shuffle_after_1mb_changes_only_advertisement_threshold(self):
+        replay = mechanism_sweep.ADMISSION_REPLAY
+        ini, arrivals, scenario = replay.inputs
+        spec = evaluation.scenario('2', replay.k, replay.trial, 300, handover=True)
+        spec.update(config=replay.cases[0], controller='Omega', arrivals=str(arrivals), scenario=str(scenario),
+                    arrival_window_s=[2, 285], arrival_sigma=1, offered_mbps_by_pair=workload.offered_rates(spec, .85))
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / 'saved'
+            output = Path(directory) / 'replay'
+            workload.generate(source, [spec], workload.read_profile())
+            mechanism_sweep.prepare(output, source, suite=mechanism_sweep.SHUFFLE_AFTER_1MB)
+            for path in (arrivals, scenario):
+                self.assertEqual((output / path).read_bytes(), (source / path).read_bytes())
+            baseline, gated = json.loads((output / 'matrix.json').read_text())
+            self.assertEqual({key for key in baseline if baseline[key] != gated[key]},
+                             {'config', 'parameter_value', 'delta_min_acked_bytes'})
+            settings = (output / ini).read_text()
+            baseline_name, gated_name = baseline['config'], gated['config']
+            first = settings.split(f'[Config {baseline_name}]\n', 1)[1].split('[Config ', 1)[0].strip()
+            second = settings.split(f'[Config {gated_name}]\n', 1)[1].strip()
+            for line in ('sim-time-limit = 60s', '*.diagnosticRecorder.captureStart = 20s',
+                         '*.diagnosticRecorder.captureEnd = 60s', '**.schedulerMode = "defaultCwnd"',
+                         '**.tcp.omegaBoostThreshold = 0.95', 'deltaShuffleFraction = 0.1', 'deltaShuffleThreshold = 0.75'):
+                self.assertIn(line, first)
+            self.assertEqual(second.replace(gated_name, baseline_name).replace('deltaMinAckedBytes = 1000000',
+                                                                               'deltaMinAckedBytes = 0'), first)
+            self.assertEqual(baseline['mechanism_comparison_s'], [32, 60])
+            for name, delivered, completion in ((baseline_name, 20_000_000, 32), (gated_name, 18_000_000, -1)):
+                (output / 'results' / f'{name}.flows.csv').write_text(
+                    'flow_id,pair,arrival_s,offered_bytes,delivered_bytes,completion_s\n'
+                    f'1,2,20,20000000,{delivered},{completion}\n2,1,21,1000000,1000000,22\n'
+                    '3,0,61,20000000,0,-1\n')
+            mechanism_sweep.summarize_matched_downloads(output, [baseline, gated])
+            with (output / 'matched_large_downloads.csv').open(newline='') as stream:
+                one, = csv.DictReader(stream)
+            self.assertEqual((one['flow_id'], one['pair'], float(one['current_fct_s'])), ('1', 'C', 12.0))
+            self.assertAlmostEqual(float(one['current_goodput_mbps']), 160 / 12)
+            self.assertEqual((one['after_1mb_delivered_bytes'], one['after_1mb_fct_s'], one['after_1mb_goodput_mbps']),
+                             ('18000000', '', ''))
+
     def test_bypass_summary_matches_the_same_download_and_comparison_bin(self):
         with TemporaryDirectory() as directory:
             output = Path(directory)

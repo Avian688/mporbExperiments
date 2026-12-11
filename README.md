@@ -299,6 +299,23 @@ The two cases use boost thresholds `0.75` and `0.95`, a `0.75` shuffle gate, and
 and write the usual diagnostics under `experiment2-V5-Run3-38s-boost-shuffle10/`.
 Keep `--suite boost-shuffle10` when resuming with `--step run`.
 
+To compare current MPOrb with Delta rate advertisement delayed until 1 MB of
+payload is acknowledged, rebuild `mporb` and run:
+
+```sh
+python3 runEvaluationMechanismSweep.py --experiment 2 --suite shuffle-after-1mb --step all --cores 2
+```
+
+Both cases replay the original K=5 trial-3 arrivals and handovers from 0 to
+60 s on the same build. They use 10% shuffling, shuffle `U > 0.75`, boost
+`U < 0.95`, and `defaultCwnd`. The trace covers 20–60 s. The summary compares
+32–60 s and `matched_large_downloads.csv` pairs downloads over 1 MB by ID,
+including C's 20 MB transfer. Empty FCT and goodput cells indicate downloads
+still unfinished at the replay stop. Outputs go under
+`experiment2-V5-Run3-60s-shuffle-after-1mb/` in the mechanism-sweep directory.
+Use `--step prepare` to copy the inputs and write the INI, or `--step run` to
+run previously prepared inputs.
+
 For three continuously backlogged MPTCP connections on static Experiment 1,
 rebuild `mporbExperiments` and run:
 

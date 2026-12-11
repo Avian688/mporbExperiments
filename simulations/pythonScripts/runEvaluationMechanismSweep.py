@@ -31,6 +31,9 @@ ROOT = SIM_DIR / 'experiments' / 'evaluationMechanismSweep'
 OUTPUTS = {'1': ROOT / 'experiment1-V40-38s', '2': ROOT / 'experiment2-V5-Run3-38s'}
 DEFAULT_SUITE = 'one-at-a-time'
 BOOST_SHUFFLE10 = 'boost-shuffle10'
+SHUFFLE_AFTER_1MB = 'shuffle-after-1mb'
+ADMISSION_REPLAY = replace(BYPASS, stop=60, capture_start=20, capture_end=60)
+ADMISSION_BYTES = 1_000_000
 LONG_FLOWS = 'long-flows'
 SWEEPS = (
     ('delta_shuffle_fraction', 'ShuffleFraction', (0.05, 0.10, 0.15, 0.20)),
@@ -68,19 +71,26 @@ def long_flow_cases():
 
 
 def prepare_replay(staging, source, suite):
-    ini, arrivals, scenario = BYPASS.inputs
-    source_hashes = {str(path): sha256(source / path) for path in BYPASS.inputs}
+    replay = ADMISSION_REPLAY if suite == SHUFFLE_AFTER_1MB else BYPASS
+    ini, arrivals, scenario = replay.inputs
+    source_hashes = {str(path): sha256(source / path) for path in replay.inputs}
     saved = (source / ini).read_text()
     matrix = {case['config']: case for case in json.loads((source / 'matrix.json').read_text())}
-    original = saved_case(source, matrix, BYPASS.cases[0], BYPASS)
-    check_handover(source / scenario, BYPASS)
-    suffix = f'_{BYPASS.stem}'
-    spec = dict(original, duration=BYPASS.stop, mechanism_comparison_s=REPLAY_COMPARISON)
+    original = saved_case(source, matrix, replay.cases[0], replay)
+    check_handover(source / scenario, replay)
+    suffix = f'_{replay.stem}'
+    spec = dict(original, duration=replay.stop, mechanism_comparison_s=(REPLAY_COMPARISON[0], replay.stop))
     if suite == BOOST_SHUFFLE10:
         specs = [dict(spec, config=f'Omega_BoostThreshold{round(threshold * 100):02d}_Shuffle10{suffix}',
                       suite=suite, varied_parameter='omega_boost_threshold', parameter_value=threshold,
                       omega_boost_threshold=threshold, delta_shuffle_fraction=0.10,
                       delta_shuffle_threshold=0.75, scheduler_mode='defaultCwnd') for threshold in (0.75, 0.95)]
+    elif suite == SHUFFLE_AFTER_1MB:
+        specs = [dict(spec, config=f'Omega_{label}{suffix}', suite=suite, varied_parameter='delta_min_acked_bytes',
+                      parameter_value=minimum, delta_min_acked_bytes=minimum,
+                      omega_boost_threshold=0.95, delta_shuffle_fraction=0.10,
+                      delta_shuffle_threshold=0.75, scheduler_mode='defaultCwnd')
+                 for label, minimum in (('Current', 0), ('ShuffleAfter1MB', ADMISSION_BYTES))]
     else:
         specs = sweep_cases(spec, suffix)
     (staging / 'results').mkdir(parents=True)
@@ -93,19 +103,20 @@ def prepare_replay(staging, source, suite):
     sections = []
     for spec in specs:
         name = spec['config']
-        replay = replace(BYPASS, omega_boost_threshold=spec['omega_boost_threshold'], omega_label=name.removesuffix(suffix))
-        config = configuration(saved, name, replay, trace_directory=f'trace/{name}', record_all_pairs=True)
+        case_replay = replace(replay, omega_boost_threshold=spec['omega_boost_threshold'], omega_label=name.removesuffix(suffix))
+        config = configuration(saved, name, case_replay, trace_directory=f'trace/{name}', record_all_pairs=True)
         header = f'[Config {name}]\n'
         general, body = config.split(header, 1)
         # OMNeT++ uses the first matching assignment, even if a later match
         # names the individual queue.
         prefix = '*.left[*].ppp[0].queue.'
         scheduler = f'**.schedulerMode = "{spec["scheduler_mode"]}"\n' if 'scheduler_mode' in spec else ''
+        admission = f'**.tcp.deltaMinAckedBytes = {spec["delta_min_acked_bytes"]}\n' if suite == SHUFFLE_AFTER_1MB else ''
         sections.append(f'{header}{prefix}deltaShuffleFraction = {spec["delta_shuffle_fraction"]:g}\n'
-                        f'{prefix}deltaShuffleThreshold = {spec["delta_shuffle_threshold"]:g}\n{scheduler}{body}')
+                        f'{prefix}deltaShuffleThreshold = {spec["delta_shuffle_threshold"]:g}\n{scheduler}{admission}{body}')
     (staging / ini).write_text(general + '\n'.join(sections))
     (staging / 'matrix.json').write_text(json.dumps(specs, indent=2) + '\n')
-    prepared = {str(path): sha256(staging / path) for path in BYPASS.inputs}
+    prepared = {str(path): sha256(staging / path) for path in replay.inputs}
     (staging / 'inputs.json').write_text(json.dumps(dict(source=str(source), source_sha256=source_hashes,
                                                        prepared_sha256=prepared), indent=2) + '\n')
     return specs
@@ -210,6 +221,28 @@ def summarize(output, specs):
     print(f'Wrote mechanism sweep comparisons to {output}')
 
 
+def summarize_matched_downloads(output, specs):
+    baseline, gated = specs
+    fields = ('flow_id', 'pair', 'arrival_s', 'offered_bytes')
+    result_files = [output / 'results' / f'{case["config"]}.flows.csv' for case in specs]
+    with (output / 'matched_large_downloads.csv').open('w', newline='', encoding='utf-8') as stream:
+        writer = csv.writer(stream)
+        writer.writerow([*fields, 'current_delivered_bytes', 'after_1mb_delivered_bytes',
+                         'current_fct_s', 'after_1mb_fct_s', 'current_goodput_mbps', 'after_1mb_goodput_mbps'])
+        for left, right in zip(*(rows(path) for path in result_files), strict=True):
+            if any(left[key] != right[key] for key in fields):
+                raise ValueError(f'{baseline["config"]} and {gated["config"]} have different workloads at flow {left["flow_id"]}')
+            arrival = float(left['arrival_s'])
+            size = int(left['offered_bytes'])
+            if arrival >= baseline['duration'] or size <= ADMISSION_BYTES:
+                continue
+            fcts = [float(flow['completion_s']) - arrival for flow in (left, right)]
+            writer.writerow([left['flow_id'], PAIRS[int(left['pair'])], left['arrival_s'], size,
+                             left['delivered_bytes'], right['delivered_bytes'],
+                             *(fct if fct >= 0 else '' for fct in fcts),
+                             *(size * 8e-6 / fct if fct > 0 else '' for fct in fcts)])
+
+
 def long_flow_windows(spec):
     yield 'startup', 1, CAPTURE[0], None
     if not spec['events']:
@@ -277,21 +310,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--step', choices=('prepare', 'run', 'summarize', 'all'), default='prepare')
     parser.add_argument('--experiment', choices=OUTPUTS, default='1')
-    parser.add_argument('--suite', choices=(DEFAULT_SUITE, BOOST_SHUFFLE10, LONG_FLOWS), default=DEFAULT_SUITE,
-                        help='Use long-flows for bulk Experiment 1 or boost-shuffle10 for the matched Experiment 2 pair')
+    parser.add_argument('--suite', choices=(DEFAULT_SUITE, BOOST_SHUFFLE10, SHUFFLE_AFTER_1MB, LONG_FLOWS),
+                        default=DEFAULT_SUITE)
     parser.add_argument('--source', type=Path, default=SOURCE, help='Saved 300 s workload directory for Experiment 2')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--cores', type=int, default=1)
-    parser.add_argument('--timeout', type=int, default=600, help='Wall-clock seconds per run')
+    parser.add_argument('--timeout', type=int, help='Wall-clock seconds per run (default 600, or 1200 for shuffle-after-1mb)')
     args = parser.parse_args()
-    if args.cores < 1 or args.timeout < 1:
+    timeout = args.timeout if args.timeout is not None else (1200 if args.suite == SHUFFLE_AFTER_1MB else 600)
+    if args.cores < 1 or timeout < 1:
         parser.error('--cores and --timeout must be positive')
-    if args.suite == BOOST_SHUFFLE10 and args.experiment != '2':
-        parser.error('--suite boost-shuffle10 requires --experiment 2')
+    if args.suite in (BOOST_SHUFFLE10, SHUFFLE_AFTER_1MB) and args.experiment != '2':
+        parser.error(f'--suite {args.suite} requires --experiment 2')
     if args.suite == LONG_FLOWS and args.experiment != '1':
         parser.error('--suite long-flows requires --experiment 1')
     default_output = OUTPUTS[args.experiment]
-    if args.suite != DEFAULT_SUITE:
+    if args.suite == SHUFFLE_AFTER_1MB:
+        default_output = ROOT / f'experiment2-{ADMISSION_REPLAY.stem}-{ADMISSION_REPLAY.stop}s-{SHUFFLE_AFTER_1MB}'
+    elif args.suite != DEFAULT_SUITE:
         suffix = f'{LONG_FLOWS}-handover' if args.suite == LONG_FLOWS else args.suite
         default_output = default_output.with_name(f'{default_output.name}-{suffix}')
     output = args.output.resolve() if args.output is not None else default_output
@@ -310,7 +346,7 @@ def main():
                 raise ValueError(f'{output} inputs changed after preparation. Use a fresh --output.')
         if args.step in ('run', 'all'):
             binaries, signatures = library_inputs('Omega')
-            jobs = [(output, spec, binaries, signatures, args.timeout) for spec in specs]
+            jobs = [(output, spec, binaries, signatures, timeout) for spec in specs]
             parallel(run_case, jobs, args.cores)
             if args.suite != DEFAULT_SUITE and library_inputs('Omega')[1] != signatures:
                 raise ValueError('The simulator build changed during the comparison. Rerun with a single build.')
@@ -318,6 +354,8 @@ def main():
             summarize_long_flows(output, specs)
         else:
             summarize(output, specs)
+            if args.suite == SHUFFLE_AFTER_1MB:
+                summarize_matched_downloads(output, specs)
     except (OSError, RuntimeError, ValueError) as error:
         parser.exit(1, f'{error}\n')
 
