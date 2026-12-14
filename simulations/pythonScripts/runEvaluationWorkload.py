@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Experiments 1–6 with finite SpaceGEN downloads on the evaluation topologies."""
+"""Run Experiments 1–6 with finite downloads from SpaceGEN Web by default."""
 
 import argparse
 import csv
@@ -22,36 +22,53 @@ from workloadStallDiagnostics import start_diagnostics
 
 ROOT = SIM_DIR / 'experiments' / 'evaluationWorkload'
 NED = evaluation.NED.with_name('EvaluationWorkload.ned')
-PROFILE = Path(__file__).with_name('evaluationWorkload') / 'spacegen_download_sizes.csv'
-SPACEGEN_MODEL = Path('data/downloads/correlation.txt')
+PROFILE_DIR = Path(__file__).with_name('evaluationWorkload')
+PROFILES = {
+    'web': PROFILE_DIR / 'spacegen_web_sizes.csv',
+    'downloads': PROFILE_DIR / 'spacegen_download_sizes.csv',
+}
+DEFAULT_WORKLOAD = 'web'
 SPACEGEN_COMMIT = '158cd35785ab1e2236d830f4eeef8a7f944c1790'
 EXPERIMENTS = ('1', '2', '3', '4', '5', '6')
 DEFAULT_LOAD = .85
+REFERENCE_MBPS = 100
+POISSON_PROFILE = 'poisson-uniform'
+WORKLOAD_PROTOCOLS = (*evaluation.MAIN, 'OmegaStartup')
 DEFAULT_SIGMA = 1.
 PORT_BASE = 1024
 
 
-def object_size_profile(spacegen):
+def spacegen_model(workload):
+    return Path('data') / workload / 'correlation.txt'
+
+
+def object_size_profile(spacegen, workload=DEFAULT_WORKLOAD):
     """Marginalize the published joint object distribution over requests."""
     weights = Counter()
-    with (spacegen / SPACEGEN_MODEL).open(newline='', encoding='utf-8') as source:
+    with (spacegen / spacegen_model(workload)).open(newline='', encoding='utf-8') as source:
         for row in csv.reader(source):
             # Nine location popularities followed by decimal KB and object probability.
             *popularity, size_kb, probability = row
             if len(popularity) != 9:
-                raise ValueError('Expected the nine-location SpaceGEN download model')
+                raise ValueError(f'Expected the nine-location SpaceGEN {workload} model')
             size = 1000 * int(size_kb)
             weights[size] += sum(map(int, popularity)) * float(probability)
     count = sum(weights.values())
     return [(size, weight / count) for size, weight in sorted(weights.items()) if size > 0 and weight > 0]
 
 
-def read_profile():
-    with PROFILE.open(newline='', encoding='utf-8') as source:
+def read_profile(workload=DEFAULT_WORKLOAD):
+    with PROFILES[workload].open(newline='', encoding='utf-8') as source:
         return [(int(row['size_bytes']), float(row['probability'])) for row in csv.DictReader(source)]
 
 
 def offered_rates(spec, load):
+    """Expected rates under uniform assignment, independent of topology."""
+    return [REFERENCE_MBPS * load / spec['foreground']] * spec['foreground']
+
+
+def legacy_offered_rates(spec, load):
+    """Retain the original capacity-weighted schedules for diagnostic replays."""
     if spec['ideal'] is not None:
         reference = spec['ideal']
     elif spec['experiment'] == '6':
@@ -67,13 +84,40 @@ def arrival_window(duration):
 
 
 def make_arrivals(spec, profile):
-    # Schedule independently per pair with separate RNGs for times and object sizes.
     sizes, weights = zip(*profile)
     mean_bytes = sum(size * weight for size, weight in profile) / sum(weights)
     start, stop = spec['arrival_window_s']
-    sigma = spec['arrival_sigma']
     stride = max(map(len, spec['paths'])) + 1
     arrivals = []
+    # Older saved sweeps identify their log-normal model by sigma alone.
+    model = spec.get('arrival_model', 'lognormal' if 'arrival_sigma' in spec else 'poisson')
+    if model == 'poisson':
+        # Draw times, pair IDs and sizes independently. Changing the number of
+        # eligible pairs cannot perturb arrival times or object sizes.
+        trial = spec['trial']
+        time_rng = random.Random(f'{trial}:poisson:time')
+        pair_rng = random.Random(f'{trial}:poisson:pair')
+        size_rng = random.Random(f'{trial}:poisson:size')
+        pairs = spec['foreground']
+        counts = [0] * pairs
+        rate = spec['aggregate_offered_mbps'] * 1e6 / (8 * mean_bytes)
+        if not math.isfinite(rate) or rate <= 0:
+            raise ValueError('Expected a positive finite aggregate arrival rate')
+        time = start
+        while True:
+            time += time_rng.expovariate(rate)
+            if time >= stop:
+                return arrivals
+            pair = pair_rng.randrange(pairs)
+            slot = counts[pair]
+            if PORT_BASE + (slot + 1) * stride - 1 > 65535:
+                raise ValueError(f'Pair {pair} exceeds TCP port space. Reduce --load or --duration.')
+            arrivals.append((time, pair, size_rng.choices(sizes, weights, k=1)[0], slot))
+            counts[pair] += 1
+
+    if model != 'lognormal':
+        raise ValueError(f'Unknown arrival model {model}')
+    sigma = spec['arrival_sigma']
     for pair, rate in enumerate(spec['offered_mbps_by_pair']):
         time_rng = random.Random(f'{spec["trial"]}:{pair}:time')
         size_rng = random.Random(f'{spec["trial"]}:{pair}:size')
@@ -115,11 +159,12 @@ def generate(root, specs, profile):
     evaluation.generate(root, specs, workload=True)
     # Keep plot metadata for earlier selections whose saved schedule still matches.
     by_arrival = {spec['arrivals']: spec for spec in specs}
-    schedule_fields = ('profile_sha256', 'arrival_window_s', 'arrival_sigma', 'offered_mbps_by_pair')
+    schedule_fields = ('profile_sha256', 'arrival_window_s', 'arrival_model', 'arrival_sigma',
+                       'aggregate_offered_mbps', 'pair_selection', 'offered_mbps_by_pair')
     cases = {spec['config']: spec for spec in specs}
     for older in previous:
         current = by_arrival.get(older['arrivals'])
-        if current is None or all(older[field] == current[field] for field in schedule_fields):
+        if current is None or all(older.get(field) == current.get(field) for field in schedule_fields):
             cases.setdefault(older['config'], older)
     if len(cases) > len(specs):
         manifest.write_text(json.dumps(list(cases.values()), indent=2) + '\n', encoding='utf-8')
@@ -133,7 +178,8 @@ def run_workload(job):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--experiments', nargs='+', choices=EXPERIMENTS, default=EXPERIMENTS)
-    parser.add_argument('--protocols', nargs='+', choices=tuple(evaluation.PROTOCOLS))
+    parser.add_argument('--protocols', nargs='+', choices=tuple(evaluation.PROTOCOLS),
+                        help='Poisson suite defaults to ' + ', '.join(WORKLOAD_PROTOCOLS))
     parser.add_argument('--variants', nargs='+', choices=tuple(v for variants in evaluation.VARIANTS.values() for v in variants))
     parser.add_argument('--experiment4-handover', choices=('on', 'off', 'both'), default='on')
     parser.add_argument('--values', nargs='+', type=int)
@@ -141,9 +187,14 @@ def main():
     parser.add_argument('--cores', type=int, default=1)
     parser.add_argument('--duration', type=float, default=evaluation.DURATION)
     parser.add_argument('--timeout', type=float, default=7200, help='Wall-clock timeout per run, in seconds')
-    parser.add_argument('--load', type=float, default=DEFAULT_LOAD, help='Fraction of initial feasible per-pair rates')
-    parser.add_argument('--arrival-sigma', type=float, default=DEFAULT_SIGMA, help='Shape of log-normal arrival gaps')
-    parser.add_argument('--spacegen-dir', type=Path, help='Use the download model from a SpaceGEN checkout')
+    parser.add_argument('--load', type=float, default=DEFAULT_LOAD,
+                        help='Aggregate load relative to 100 Mbps (default 0.85 = 85 Mbps total)')
+    parser.add_argument('--arrival-model', choices=('poisson', 'lognormal'),
+                        help='Uniform Poisson arrivals (default) or historical capacity-weighted lognormal traffic')
+    parser.add_argument('--arrival-sigma', type=float, help='Lognormal gap shape. Selects the historical model.')
+    parser.add_argument('--workload', choices=tuple(PROFILES),
+                        help='SpaceGEN size distribution (default web, historical replays use downloads)')
+    parser.add_argument('--spacegen-dir', type=Path, help='Read the selected model from a SpaceGEN checkout')
     parser.add_argument('--step', choices=('all', 'generate', 'simulate', 'plot'), default='all')
     parser.add_argument('--legacy-results', action='store_true', help='Plot results saved before the Omega defaults changed')
     parser.add_argument('--stall-diagnostics', type=Path, metavar='DIR',
@@ -155,6 +206,18 @@ def main():
     args = parser.parse_args()
     if args.legacy_results and args.step != 'plot':
         parser.error('--legacy-results requires --step plot')
+    if args.arrival_model == 'poisson' and (args.arrival_sigma is not None or args.legacy_results):
+        parser.error('--arrival-sigma and --legacy-results apply only to the historical lognormal model')
+    historical = args.arrival_model == 'lognormal' or args.arrival_sigma is not None or args.legacy_results
+    if historical and args.workload == 'web':
+        parser.error('Historical lognormal runs use SpaceGEN Downloads. Use Poisson arrivals for Web.')
+    workload = args.workload or ('downloads' if historical else DEFAULT_WORKLOAD)
+    if args.arrival_sigma is None:
+        args.arrival_sigma = DEFAULT_SIGMA
+    if not historical:
+        if args.protocols and set(args.protocols) - set(WORKLOAD_PROTOCOLS):
+            parser.error('Poisson workload protocols are ' + ', '.join(WORKLOAD_PROTOCOLS))
+        args.protocols = args.protocols or WORKLOAD_PROTOCOLS
     for value, lower, name in ((args.duration, 3, 'duration'), (args.timeout, 0, 'timeout'),
                                (args.load, 0, 'load'), (args.arrival_sigma, 0, 'arrival-sigma'),
                                (args.stall_after, 0, 'stall-after')):
@@ -174,21 +237,28 @@ def main():
     if not matrix:
         parser.error('No matching experiment configurations')
     count = sum(map(len, matrix.values()))
-    print(f'{count} workload evaluation runs selected', flush=True)
+    print(f'{count} workload evaluation runs selected (SpaceGEN {workload.title()})', flush=True)
     if not args.dry_run and args.step != 'plot':
-        profile = object_size_profile(args.spacegen_dir) if args.spacegen_dir else read_profile()
+        profile = object_size_profile(args.spacegen_dir, workload) if args.spacegen_dir else read_profile(workload)
         profile_hash = hashlib.sha256(repr(profile).encode()).hexdigest()
-        profile_origin = (str(SPACEGEN_MODEL) if args.spacegen_dir else
-                          f'ConnectedSystemsLab/SpaceGEN@{SPACEGEN_COMMIT}/{SPACEGEN_MODEL}')
+        model = spacegen_model(workload)
+        profile_origin = str(model) if args.spacegen_dir else f'ConnectedSystemsLab/SpaceGEN@{SPACEGEN_COMMIT}/{model}'
     if not args.dry_run and args.step in ('all', 'simulate'):
         inputs = {controller: library_inputs(controller)
                   for controller in dict.fromkeys(spec['controller'] for specs in matrix.values() for spec in specs)}
     for (experiment, variant, handover), specs in matrix.items():
         mode = evaluation.directory(experiment, variant, handover, args.duration,
                                     legacy_results=True).relative_to(evaluation.ROOT)
-        relative = mode / f'load{args.load:g}-sigma{args.arrival_sigma:g}'
-        saved_root = ROOT / relative
-        root = saved_root if args.legacy_results else ROOT / evaluation.OMEGA_PROFILE / relative
+        if historical:
+            relative = mode / f'load{args.load:g}-sigma{args.arrival_sigma:g}'
+            saved_root = ROOT / relative
+            root = saved_root if args.legacy_results else ROOT / evaluation.OMEGA_PROFILE / relative
+        else:
+            # Keep previously generated Downloads runs at their original paths.
+            base = ROOT / POISSON_PROFILE
+            if workload != 'downloads':
+                base /= workload
+            root = base / mode / f'{REFERENCE_MBPS * args.load:g}Mbps'
         print(f'Experiment {experiment}: {len(specs)} runs, {root}', flush=True)
         if args.dry_run:
             for spec in specs:
@@ -197,9 +267,14 @@ def main():
         if args.step != 'plot':
             for spec in specs:
                 spec.update(arrivals=f'arrivals/V{spec["value"]}_Run{spec["trial"]}.csv',
-                            profile='SpaceGEN downloads', profile_origin=profile_origin, profile_sha256=profile_hash,
-                            arrival_window_s=list(arrival_window(args.duration)), arrival_sigma=args.arrival_sigma,
-                            load=args.load, offered_mbps_by_pair=offered_rates(spec, args.load))
+                            profile=f'SpaceGEN {workload}', profile_origin=profile_origin, profile_sha256=profile_hash,
+                            arrival_window_s=list(arrival_window(args.duration)), load=args.load)
+                if historical:
+                    spec.update(arrival_sigma=args.arrival_sigma, offered_mbps_by_pair=legacy_offered_rates(spec, args.load))
+                else:
+                    spec.update(arrival_model='poisson', pair_selection='uniform',
+                                aggregate_offered_mbps=REFERENCE_MBPS * args.load,
+                                offered_mbps_by_pair=offered_rates(spec, args.load))
             generate(root, specs, profile)
         if args.step in ('all', 'simulate'):
             jobs = [(root, spec, *inputs[spec['controller']], args.timeout, args.rerun, diagnostics)
@@ -209,7 +284,7 @@ def main():
             from plotEvaluationWorkload import plot
             plots = SIM_DIR / 'plots' / ROOT.name
             baseline_root = None
-            if experiment in ('1', '2'):
+            if historical and experiment in ('1', '2'):
                 if args.legacy_results:
                     plots /= 'oldResults'
                 else:

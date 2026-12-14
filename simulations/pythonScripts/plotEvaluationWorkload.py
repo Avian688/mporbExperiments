@@ -112,7 +112,8 @@ def summarize(root, spec, *, table_trials=None):
     long_flows = flows[(flows[:, 0] > LONG_FLOW_MIN_BYTES) & completed & (flows[:, 1] > 0)]
     long_rates = long_flows[:, 0] * 8e-6 / long_flows[:, 1]
     summary = dict(config=name, value=spec['value'], trial=spec['trial'], controller=spec['controller'],
-                   offered_mbps=sum(spec['offered_mbps_by_pair']),
+                   offered_mbps=spec.get('aggregate_offered_mbps', sum(spec['offered_mbps_by_pair'])),
+                   realised_offered_mbps=flows[:, 0].sum() * 8e-6 / (min(arrival_end, spec['duration']) - arrival_start),
                    goodput_mbps=apps[measuring].sum() * 8e-6 / measured_seconds,
                    forward_core_wire_mbps=links[measuring].sum() * 8e-6 / measured_seconds,
                    mean_second_demand_jain=finite_mean(jain[measuring]),

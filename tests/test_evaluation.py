@@ -40,7 +40,7 @@ class EvaluationTests(unittest.TestCase):
     def test_pareto_shared_route_and_paired_launch(self):
         args = SimpleNamespace(values=None, trials=1, duration=150, protocols=None)
         matrix = runEvaluation.build_matrix(args, '6', None, False)
-        self.assertEqual({spec['controller'] for spec in matrix}, set(evaluation.PROTOCOLS))
+        self.assertEqual({spec['controller'] for spec in matrix}, set(evaluation.PARETO_PROTOCOLS))
         reference = matrix[0]
         self.assertEqual(reference['capacities'], [27, 36])
         self.assertEqual(reference['bottleneck_routes'], [[[0], [1]]] * 4 + [[[1], [0, 1]]] * 4)

@@ -3,6 +3,7 @@ import json
 import math
 import os
 from pathlib import Path
+import statistics
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -26,6 +27,122 @@ from workloadStallDiagnostics import StallMonitor, start_diagnostics
 
 
 class WorkloadEvaluationTests(unittest.TestCase):
+    def test_default_workload_suite_replays_identical_requests_across_k(self):
+        protocols = {'Omega', 'OmegaStartup', 'OLIA', 'BALIA', 'OrbUncoupled', 'SaTCPUncoupled', 'LeoCCUncoupled'}
+        argv = ['runEvaluationWorkload.py', '--step', 'generate', '--trials', '1', '--duration', '12']
+        with (TemporaryDirectory() as directory, patch.object(workload, 'ROOT', Path(directory)),
+              patch.object(sys, 'argv', argv), patch.object(workload, 'parallel') as parallel,
+              patch.object(workload, 'library_inputs') as libraries):
+            workload.main()
+            parallel.assert_not_called()
+            libraries.assert_not_called()
+            manifests = list((Path(directory) / 'poisson-uniform/web').rglob('85Mbps/matrix.json'))
+            self.assertEqual(len(manifests), 9)
+            schedules = {}
+            for manifest in manifests:
+                specs = json.loads(manifest.read_text())
+                self.assertEqual({s['profile'] for s in specs}, {'SpaceGEN web'})
+                self.assertTrue(all(s['profile_origin'].endswith('/data/web/correlation.txt') for s in specs))
+                for value in {s['value'] for s in specs}:
+                    cases = [s for s in specs if s['value'] == value]
+                    self.assertCountEqual([s['controller'] for s in cases], protocols)
+                    self.assertEqual(len({s['arrivals'] for s in cases}), 1)
+                    spec = cases[0]
+                    self.assertEqual((spec['arrival_model'], spec['pair_selection']), ('poisson', 'uniform'))
+                    self.assertEqual(spec['aggregate_offered_mbps'], 85)
+                    pairs = spec['foreground']
+                    self.assertEqual(spec['offered_mbps_by_pair'], [85 / pairs] * pairs)
+                    if spec['experiment'] == '2':
+                        schedules[value] = (manifest.parent / spec['arrivals']).read_bytes()
+            self.assertEqual(set(schedules), {1, 2, 3, 4, 5})
+            self.assertEqual(len(set(schedules.values())), 1)
+
+    def test_spacegen_selection_keeps_web_and_downloads_separate(self):
+        args = ['runEvaluationWorkload.py', '--experiments', '2', '--values', '1', '--trials', '1',
+                '--duration', '12', '--protocols', 'Omega']
+        with TemporaryDirectory() as directory, patch.object(workload, 'SIM_DIR', Path(directory)):
+            root = Path(directory) / 'experiments/evaluationWorkload'
+            mode = Path('experiment2/handover/12s/85Mbps')
+            with patch.object(workload, 'ROOT', root), patch.object(workload_plots, 'plot') as plot:
+                for model, folder in [('web', 'poisson-uniform/web'), ('downloads', 'poisson-uniform')]:
+                    options = [] if model == 'web' else ['--workload', model]
+                    with patch.object(sys, 'argv', [*args, '--step', 'generate', *options]):
+                        workload.main()
+                    case = root / folder / mode
+                    spec, = json.loads((case / 'matrix.json').read_text())
+                    self.assertEqual(spec['profile'], f'SpaceGEN {model}')
+                    with (case / spec['arrivals']).open() as stream:
+                        rows = list(csv.DictReader(stream))
+                    expected = workload.make_arrivals(spec, workload.read_profile(model))
+                    self.assertEqual([int(row['bytes']) for row in rows], [size for _, _, size, _ in expected])
+                    with patch.object(sys, 'argv', [*args, '--step', 'plot', '--workload', model]):
+                        workload.main()
+                    plot.assert_called_once_with(case, Path(directory) / 'plots/evaluationWorkload' / folder / mode,
+                                                 [spec['config']], baseline_root=None)
+                    plot.reset_mock()
+
+    def test_poisson_times_sizes_and_uniform_pair_selection(self):
+        profile = workload.read_profile()
+        self.assertEqual(len(profile), 84)
+        self.assertEqual((profile[0][0], profile[-1][0]), (1_000, 1_500_000_000))
+        self.assertAlmostEqual(sum(weight for _, weight in profile), 1)
+        self.assertAlmostEqual(sum(size * weight for size, weight in profile), 303717.34507, places=3)
+        gaps, counts = [], [0] * 3
+        for trial in range(1, 6):
+            spec = evaluation.scenario('2', 5, trial)
+            spec.update(arrival_model='poisson', arrival_window_s=[2, 285], aggregate_offered_mbps=85,
+                        offered_mbps_by_pair=workload.offered_rates(spec, .85))
+            requests = workload.make_arrivals(spec, profile)
+            previous, slots = 2, [0] * 3
+            for time, pair, size, slot in requests:
+                self.assertTrue(previous < time < 285)
+                self.assertEqual(slot, slots[pair])
+                slots[pair] += 1
+                counts[pair] += 1
+                gaps.append(time - previous)
+                previous = time
+            if trial == 1:
+                other = evaluation.scenario('5', 20, trial)
+                other.update(arrival_window_s=[2, 285], aggregate_offered_mbps=85,
+                             offered_mbps_by_pair=workload.offered_rates(other, .85))
+                self.assertEqual([(t, size) for t, _, size, _ in requests],
+                                 [(t, size) for t, _, size, _ in workload.make_arrivals(other, profile)])
+        mean_gap = 8 * sum(size * weight for size, weight in profile) / 85e6
+        self.assertAlmostEqual(statistics.mean(gaps) / mean_gap, 1, delta=.03)
+        self.assertAlmostEqual(statistics.pstdev(gaps) / mean_gap, 1, delta=.05)
+        for count in counts:
+            self.assertAlmostEqual(count / len(gaps), 1 / 3, delta=.015)
+
+    def test_workload_access_queue_is_plain_orbcc_for_orb_controllers(self):
+        args = SimpleNamespace(values=(20,), protocols=workload.WORKLOAD_PROTOCOLS, trials=1, duration=300)
+        for spec in build_matrix(args, '5', None, True):
+            spec['arrivals'] = 'arrivals/V20_Run1.csv'
+            controller = spec['controller']
+            default = 'LeoccQueue' if controller == 'LeoCCUncoupled' else 'DropTailQueue'
+            for finite in (True, False):
+                lines = evaluation.config_lines(spec, controller, workload=finite)
+                orb = controller in ('Omega', 'OmegaStartup', 'OrbUncoupled')
+                queue = 'PintQueue' if finite and orb else default
+                self.assertIn(f'*.entry[0].ppp[0].queue.typename = "{queue}"', lines)
+                self.assertIn('*.entry[0].ppp[0].queue.packetCapacity = 105', lines)
+                if controller in ('Omega', 'OmegaStartup'):
+                    self.assertIn('*.left[0].ppp[0].queue.typename = "MpOrbDeltaQueue"', lines)
+
+    def test_bulk_omega_startup_is_opt_in_and_paired(self):
+        args = SimpleNamespace(values=(5,), protocols=None, trials=1, duration=60)
+        default = build_matrix(args, '2', None, True)
+        self.assertNotIn('OmegaStartup', {s['controller'] for s in default})
+        args.protocols = ('Omega', 'OmegaStartup')
+        ordinary, startup = build_matrix(args, '2', None, True)
+        self.assertEqual(startup['controller'], 'OmegaStartup')
+        for use_workload in (False, True):
+            configs = []
+            for spec in (ordinary, startup):
+                spec['arrivals'] = 'arrivals/V5_Run1.csv'
+                configs.append('\n'.join(evaluation.config_lines(spec, spec['controller'], workload=use_workload)))
+            self.assertIn('**.tcp.tcpAlgorithmClass = "MpOrbOmegaStartup"', configs[1])
+            self.assertEqual(configs[0], configs[1].replace('OmegaStartup', 'Omega'))
+
     def test_omega_defaults_and_output_paths(self):
         for experiment, variant, value in (('1', 'static', 40), ('2', None, 5), ('6', None, 4), ('B', None, 40)):
             handover = evaluation.uses_handover(experiment)
@@ -112,13 +229,13 @@ class WorkloadEvaluationTests(unittest.TestCase):
     def test_shared_arrival_file_and_opt_in_configuration(self):
         args = SimpleNamespace(values=None, protocols=('Omega', 'OmegaNonEdgeDisjoint'), trials=1, duration=44)
         specs = build_matrix(args, '6', None, False)
-        profile = workload.read_profile()
+        profile = workload.read_profile('downloads')
         self.assertAlmostEqual(sum(weight for _, weight in profile), 1)
         self.assertAlmostEqual(sum(size * weight for size, weight in profile), 713364.0818, places=3)
         for spec in specs:
             spec.update(arrivals='arrivals/V4_Run1.csv', profile_sha256='example',
                         arrival_window_s=list(workload.arrival_window(44)), arrival_sigma=1,
-                        offered_mbps_by_pair=workload.offered_rates(spec, .85))
+                        offered_mbps_by_pair=workload.legacy_offered_rates(spec, .85))
         self.assertEqual(workload.make_arrivals(specs[0], profile), workload.make_arrivals(specs[1], profile))
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -135,9 +252,9 @@ class WorkloadEvaluationTests(unittest.TestCase):
             self.assertEqual(len({(row['server'], row['port_slot']) for row in arrivals}), len(arrivals))
             self.assertTrue(all(row['server'] == row['client'] for row in arrivals))
 
-    def test_load_uses_feasible_rates(self):
+    def test_legacy_load_uses_feasible_rates(self):
         access = evaluation.scenario('5', 20, 1)
-        self.assertEqual(workload.offered_rates(access, .85), [17, 153])
+        self.assertEqual(workload.legacy_offered_rates(access, .85), [17, 153])
         self.assertEqual(workload.ROOT.name, 'evaluationWorkload')
         self.assertEqual(evaluation.ROOT.name, 'evaluation')
 
@@ -148,10 +265,10 @@ class WorkloadEvaluationTests(unittest.TestCase):
         specs = [case for case in build_matrix(args, '2', None, True) if case['trial'] == 2]
         for spec in specs:
             spec.update(arrivals=str(arrivals), arrival_window_s=[2, 285], arrival_sigma=1,
-                        offered_mbps_by_pair=workload.offered_rates(spec, .85))
+                        offered_mbps_by_pair=workload.legacy_offered_rates(spec, .85))
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            workload.generate(root, specs, workload.read_profile())
+            workload.generate(root, specs, workload.read_profile('downloads'))
             before = {path: (root / path).read_bytes() for path in replay.inputs}
             output = root / replay.output
             diagnostic.prepare(root, output)
@@ -178,10 +295,10 @@ class WorkloadEvaluationTests(unittest.TestCase):
         specs = [case for case in build_matrix(args, '2', None, True) if case['trial'] == 3]
         for spec in specs:
             spec.update(arrivals=str(arrivals), arrival_window_s=[2, 285], arrival_sigma=1,
-                        offered_mbps_by_pair=workload.offered_rates(spec, .85))
+                        offered_mbps_by_pair=workload.legacy_offered_rates(spec, .85))
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            workload.generate(root, specs, workload.read_profile())
+            workload.generate(root, specs, workload.read_profile('downloads'))
             # Recreate an INI saved before the boost gate was explicit and the default shuffle changed.
             saved_ini = (root / ini).read_text().replace('**.tcp.omegaBoostThreshold = 0.95\n', '').replace(
                 '.deltaShuffleFraction = 0.10\n', '.deltaShuffleFraction = 0.05\n')
@@ -274,11 +391,11 @@ class WorkloadEvaluationTests(unittest.TestCase):
         ini, arrivals, scenario = replay.inputs
         spec = evaluation.scenario('2', replay.k, replay.trial, 300, handover=True)
         spec.update(config=replay.cases[0], controller='Omega', arrivals=str(arrivals), scenario=str(scenario),
-                    arrival_window_s=[2, 285], arrival_sigma=1, offered_mbps_by_pair=workload.offered_rates(spec, .85))
+                    arrival_window_s=[2, 285], arrival_sigma=1, offered_mbps_by_pair=workload.legacy_offered_rates(spec, .85))
         with TemporaryDirectory() as directory:
             source = Path(directory) / 'saved'
             output = Path(directory) / 'boost-shuffle10'
-            workload.generate(source, [spec], workload.read_profile())
+            workload.generate(source, [spec], workload.read_profile('downloads'))
             mechanism_sweep.prepare(output, source, suite=mechanism_sweep.BOOST_SHUFFLE10)
             for path in (arrivals, scenario):
                 self.assertEqual((output / path).read_bytes(), (source / path).read_bytes())
@@ -302,11 +419,11 @@ class WorkloadEvaluationTests(unittest.TestCase):
         ini, arrivals, scenario = replay.inputs
         spec = evaluation.scenario('2', replay.k, replay.trial, 300, handover=True)
         spec.update(config=replay.cases[0], controller='Omega', arrivals=str(arrivals), scenario=str(scenario),
-                    arrival_window_s=[2, 285], arrival_sigma=1, offered_mbps_by_pair=workload.offered_rates(spec, .85))
+                    arrival_window_s=[2, 285], arrival_sigma=1, offered_mbps_by_pair=workload.legacy_offered_rates(spec, .85))
         with TemporaryDirectory() as directory:
             source = Path(directory) / 'saved'
             output = Path(directory) / 'replay'
-            workload.generate(source, [spec], workload.read_profile())
+            workload.generate(source, [spec], workload.read_profile('downloads'))
             mechanism_sweep.prepare(output, source, suite=mechanism_sweep.SHUFFLE_AFTER_1MB)
             for path in (arrivals, scenario):
                 self.assertEqual((output / path).read_bytes(), (source / path).read_bytes())
@@ -470,6 +587,8 @@ class WorkloadEvaluationTests(unittest.TestCase):
 
             with (output / 'runs.csv').open(newline='') as stream:
                 rows = list(csv.DictReader(stream))
+            self.assertEqual(float(rows[0]['offered_mbps']), 60)
+            self.assertAlmostEqual(float(rows[0]['realised_offered_mbps']), 38 * 8 / 3)
             self.assertEqual([float(row['long_flow_mean_goodput_mbps']) for row in rows], [48, 64])
             self.assertEqual([int(row['fairness_bins']) for row in rows], [1, 1])
             self.assertAlmostEqual(float(rows[0]['mean_second_demand_jain']), 152**2 / (2 * (72**2 + 80**2)))
@@ -493,7 +612,7 @@ class WorkloadEvaluationTests(unittest.TestCase):
             names = ('Omega_V2_Run1', 'OrbUncoupled_V2_Run1')
             spec = evaluation.scenario('2', 2, 1, duration=12)
             spec.update(arrivals='arrivals.csv', scenario='scenario.xml', arrival_window_s=[2, 10],
-                        offered_mbps_by_pair=workload.offered_rates(spec, .85))
+                        offered_mbps_by_pair=workload.legacy_offered_rates(spec, .85))
             flow_header = ('flow_id,pair,offered_bytes,delivered_bytes,arrival_s,'
                            'established_s,completion_s,failure_s\n')
             for root, cases in ((old, {names[0]: 10, names[1]: 8}), (tuned, {names[0]: 6})):
@@ -515,7 +634,8 @@ class WorkloadEvaluationTests(unittest.TestCase):
                         f'2,1,1000,{short_bytes},3,3,{short_completion},-1\n')
 
             argv = ['runEvaluationWorkload.py', '--experiments', '2', '--values', '2', '--trials', '1',
-                    '--duration', '12', '--protocols', 'Omega', 'OrbUncoupled', '--step', 'plot']
+                    '--duration', '12', '--protocols', 'Omega', 'OrbUncoupled', '--step', 'plot',
+                    '--arrival-model', 'lognormal']
             with (patch.object(workload, 'ROOT', results), patch.object(workload, 'SIM_DIR', sim_dir),
                   patch.object(sys, 'argv', argv), patch.object(workload, 'generate') as generate,
                   patch.object(workload, 'library_inputs') as libraries, patch.object(workload, 'parallel') as parallel,

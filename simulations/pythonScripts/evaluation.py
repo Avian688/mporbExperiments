@@ -16,6 +16,7 @@ PARETO_NED = NED.with_name('EvaluationPareto.ned')
 PROTOCOLS = {
     'Delta': (*ORIGINAL_PROTOCOLS['Delta'][:2], 'Delta', '#EB0909'),
     'Omega': (*ORIGINAL_PROTOCOLS['Omega'][:2], 'MPOrb', '#FF9500'),
+    'OmegaStartup': ('MpOrb', 'MpOrbOmegaStartup', 'MPOrb startup', '#8B47A5'),
     'Alpha': (*ORIGINAL_PROTOCOLS['Alpha'][:2], 'Alpha', '#0C5DA5'),
     'OrbUncoupled': (*ORIGINAL_PROTOCOLS['OrbUncoupled'][:2], 'OrbCC uncoupled', '#8C7300'),
     'LeoCCUncoupled': ('MpTcp', 'MpTcpMetaCubic', 'LeoCC uncoupled', '#7E2F8E'),
@@ -221,7 +222,7 @@ def config_lines(spec, controller, *, workload=False):
     paths, rtts = spec['paths'], spec['rtts']
     window_updates = spec.get('mechanism_window_updates', False)
     capture = spec.get('mechanism_capture_s') if workload else None
-    omega = controller in ('Omega', 'OmegaNonEdgeDisjoint')
+    omega = controller in ('Omega', 'OmegaStartup', 'OmegaNonEdgeDisjoint')
     tuned_omega = omega and experiment not in MECHANISMS
     boost_threshold = spec.get('omega_boost_threshold', 0.95 if tuned_omega else 0.75)
     boost_assignment = f'**.tcp.omegaBoostThreshold = {boost_threshold:g}'
@@ -267,6 +268,8 @@ def config_lines(spec, controller, *, workload=False):
         lines.insert(len(lines) - 1, 'network = mporbexperiments.evaluation.EvaluationPareto')
     if omega and not (window_updates or capture):
         lines.append(boost_assignment)
+    if omega and 'delta_min_acked_bytes' in spec:
+        lines.append(f'**.tcp.deltaMinAckedBytes = {spec["delta_min_acked_bytes"]}')
     leocc = controller == 'LeoCCUncoupled'
     if leocc:
         lines += ['**.tcp.subflowAlgorithmClass = "LeoccFlavour"', f'**.tcp.initialSsthresh = {4000 * MSS}']
@@ -293,9 +296,11 @@ def config_lines(spec, controller, *, workload=False):
                 lines += [f'{queue}.deltaShuffleFraction = {shuffle_fraction}', f'{queue}.deltaShuffleInterval = 0s',
                           f'{queue}.deltaShuffleThreshold = {shuffle_threshold:g}']
     if experiment == '5':
-        # Size the constrained access queue with the same one-BDP rule as the core.
+        # A's two ranks share this forward link. Give OrbCC the bottleneck
+        # telemetry here without enabling a second Delta shuffler.
+        access_queue = 'PintQueue' if workload and tcp == 'MpOrb' else drop_queue
         packets = math.ceil(spec['access_mbps'][0] * 1000 * reference_rtt / (8 * MSS))
-        lines += [f'*.entry[0].ppp[0].queue.typename = "{drop_queue}"',
+        lines += [f'*.entry[0].ppp[0].queue.typename = "{access_queue}"',
                   f'*.entry[0].ppp[0].queue.packetCapacity = {packets}']
     lines += [f'**.ppp[*].queue.typename = "{drop_queue}"', '**.ppp[*].queue.packetCapacity = 1000']
     if not leocc:

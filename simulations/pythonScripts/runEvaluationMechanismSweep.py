@@ -17,7 +17,7 @@ import evaluation
 from plotEvaluation import allocation_error, fairness, finite_mean, one_second_rates, read_run, window_average, write_csv
 from plotEvaluationWorkload import summarize as summarize_workload
 from runEvaluation import interrupted, library_inputs, simulate
-from runEvaluationWorkload import NED, PROFILE, arrival_window, generate, offered_rates, read_profile
+from runEvaluationWorkload import NED, PROFILES, arrival_window, generate, legacy_offered_rates, read_profile
 from runEvaluationWorkloadDiagnostic import BYPASS, SOURCE, check_handover, configuration, saved_case, sha256
 from runExperiments import SIM_DIR, parallel
 from summarizeEvaluationWorkloadDiagnostic import PAIRS, rows
@@ -47,9 +47,9 @@ SETTINGS = ('varied_parameter', 'parameter_value', *(parameter for parameter, _,
 def cases():
     spec = evaluation.scenario('1', 40, 1, DURATION, variant='static', handover=False)
     spec.update(controller='Omega', arrivals='arrivals/V40_Run1.csv', scenario='scenarios/V40_Run1.xml',
-                profile_sha256=hashlib.sha256(PROFILE.read_bytes()).hexdigest(),
+                profile_sha256=hashlib.sha256(PROFILES['downloads'].read_bytes()).hexdigest(),
                 arrival_window_s=list(arrival_window(DURATION)), arrival_sigma=1,
-                load=1.0, offered_mbps_by_pair=offered_rates(spec, 1.0), mechanism_capture_s=CAPTURE)
+                load=1.0, offered_mbps_by_pair=legacy_offered_rates(spec, 1.0), mechanism_capture_s=CAPTURE)
     return sweep_cases(spec)
 
 
@@ -133,7 +133,7 @@ def prepare(output, source=None, *, suite=DEFAULT_SUITE):
             evaluation.generate(staging, specs)
         elif source is None:
             specs = cases()
-            generate(staging, specs, read_profile())
+            generate(staging, specs, read_profile('downloads'))
         else:
             specs = prepare_replay(staging, source, suite)
         staging.rename(output)

@@ -5,7 +5,7 @@
 | Suite or experiment | What it measures |
 | --- | --- |
 | [Bulk-transfer evaluation](#mporb-evaluation) | Controlled MPOrb microbenchmarks. A and B isolate the utilisation boost and bandwidth shuffling. Experiments 1–6 compare controllers under asymmetric load, different subflow counts, RTT differences, changing route sharing, access limits and overlapping paths. |
-| [Finite-download evaluation](#mporb-workload-evaluation) | Runs the same numbered Experiments 1–6 with SpaceGEN download sizes and seeded arrivals to measure transfer completion time, goodput and fairness under finite demand. |
+| [Finite-download evaluation](#mporb-workload-evaluation) | Runs Experiments 1–6 with SpaceGEN Web object sizes and seeded arrivals to measure transfer completion time, goodput and fairness under finite demand. |
 | [LEO path availability](#leo-path-availability) | Measures how often 300 terminal pairs have 1–10 core edge-disjoint paths, and the propagation RTT overhead of those paths. |
 | [LEO web-search workload](#experimentworkload) | Evaluates finite downloads over the moving constellation. Includes the original `legacy` layout and two eastbound layouts with 72 and 76 pairs. |
 | [ExperimentLeo](simulations/experiments/experimentLeo/README.md) | Five persistent US–UK downloads on the constellation for 300 s. Compares controllers and subflow counts using saved routes. |
@@ -20,7 +20,7 @@ The repository also includes an [unloaded LEO ping baseline](simulations/experim
 | --- | --- |
 | [ExperimentTest](simulations/experiments/experimentTest/omnetpp.ini) | One two-subflow connection on a dumbbell for checking individual controllers. |
 | [ExperimentTestBug](simulations/experiments/experimentTestBug/README.md) | Reproduces connection-level head-of-line blocking around loss and competition on a third subflow. |
-| [ExperimentTestLoadBalance](simulations/experiments/experimentTestLoadBalance/omnetpp.ini) | Three two-subflow connections run for 100 s, with a UDP burst on A's private path from 30 to 60 s. Includes Delta with and without Alpha weighting. |
+| [ExperimentTestLoadBalance](simulations/experiments/experimentTestLoadBalance/omnetpp.ini) | Three two-subflow connections run for 100 s, with a UDP burst on A's private path from 30 to 60 s. Includes Delta with and without Alpha weighting, and Omega with boost thresholds of 0.75 and 0.95. |
 
 ## LEO path availability
 
@@ -70,59 +70,117 @@ group. Each plot shows both availability curves and its pair count.
 Use `--step plot` to regenerate the figures, `--step generate` to inspect
 the inputs, or `--duration 17` to exercise the first handover in a short run.
 
+## Connection-aware Omega startup
+
+The default finite-download suite includes `OmegaStartup`. For bulk transfers
+with `runEvaluation.py`, select it explicitly with `--protocols`.
+Rebuild `orbtcp` first to regenerate the shared INT message, then rebuild
+`mporb` and `mporbExperiments`. From
+`simulations/pythonScripts`, compare the two controllers on matched arrivals
+and handovers with
+
+```sh
+python3 runEvaluationWorkload.py --experiments 2 --values 5 --protocols Omega OmegaStartup --cores 2
+```
+
+For a manual run select `OmegaStartup` in `experimentTestLoadBalance`, or
+set `**.tcp.tcpAlgorithmClass = "MpOrbOmegaStartup"` with `MpOrbDeltaQueue`.
+Leave `deltaMinAckedBytes` at zero for immediate rate advertisement.
+
+The selected bottleneck echoes the previous shared Delta round's mass-weighted
+mean connection rate in the PINT record. The simulation assumes exact feedback
+with no added packet length. Each starting subflow compares its connection's
+aggregate nominal rate X with this mean M once per committed RTT. At or above
+the Omega boost threshold the startup weight is max(0, 1 − X/M). Below the
+threshold the sender also allows growth into spare capacity, taking the larger
+of that weight and (threshold − U)/gain, capped at one. Without a shared mean,
+only a single-connection link can use the spare-capacity allowance.
+
+The startup candidate is weight × gain × link bandwidth × estimated base RTT
+divided by the number of starters. The default gain is 0.05. The candidate is
+limited to the room below the OrbCC fair window and competes with ordinary
+Omega growth by maximum. Congestion reductions still apply. Startup packets
+remain eligible for negative Delta corrections and skip positive grants.
+Each subflow exits startup on reaching the fair window, catching up on a busy
+link, a path change, recovery, or `omegaStartupRounds` committed updates
+(default 20, zero disables startup). The manual configuration records
+`omegaStartupMeanRate` in bit/s, `omegaStartupWeight` and the candidate
+`omegaStartupIncrease` in bytes before the growth gate.
+
 ## MPOrb workload evaluation
 
-`runEvaluationWorkload.py` runs the numbered Experiments 1–6 with finite
-downloads and the same layouts, congestion controllers, rank assignments,
-and handover and route-change schedules as the bulk-transfer suite. In
-Experiment 6, Red downloads still active at 30 s may open the serial path.
-New Red downloads can use both ranks from 30 s onwards.
-
-From `simulations/pythonScripts`, after building the release libraries:
+Run Experiments 1–6 with **SpaceGEN Web** from `simulations/pythonScripts`
+after building the release libraries. The default command uses Web alone.
 
 ```sh
 python3 runEvaluationWorkload.py --cores 25
 ```
 
-Inputs and results are under `simulations/experiments/evaluationWorkload`.
-Logs and plots have their own `evaluationWorkload` folders. Each mode and
-duration has a separate `load0.85-sigma1` subdirectory by default. The
-original bulk-transfer suite continues to use `evaluation` and its usual
-runner. Use `--step generate` to inspect schedules or `--step plot` with
-the original selections to replot saved results. `--experiments`,
-`--protocols`, `--values`, `--trials` and `--experiment4-handover` select runs
-as in the bulk-transfer suite.
+This selects 1,505 runs across 43 settings, five 300 s trials and seven
+controllers per setting. The controllers are MPOrb (`Omega`), MPOrb with
+startup (`OmegaStartup`), OLIA, BALIA, uncoupled OrbCC, uncoupled LeoCC and
+uncoupled SaTCP. Experiment 4 includes handovers by default. Add
+`--experiment4-handover both` to also run the cases without outages
+(1,715 runs total). Use `--dry-run` to list cases, `--step generate` to
+inspect schedules or `--step plot` to replot the selected results.
+`--experiments`, `--protocols`, `--values` and `--trials` narrow the selection.
 
-Replot Experiments 1 and 2 with the tuned MPOrb runs and the saved baselines:
+The numbered layouts, rank assignments and route changes match the bulk
+suite. In Experiment 5, A's two subflows share a constrained access link.
+At that link, both MPOrb controllers and uncoupled OrbCC use a standard
+`PintQueue` sized to one bandwidth-delay product. MPOrb still uses
+`MpOrbDeltaQueue` on the forward core links. The other controllers retain
+their usual queues. In Experiment 6, Red downloads still active at 30 s may
+open the serial path. New Red downloads can use both ranks from 30 s onwards.
 
-```sh
-python3 runEvaluationWorkload.py --experiments 1 2 --step plot
-```
+Inputs and results go under
+`simulations/experiments/evaluationWorkload/poisson-uniform/web/`, with matching
+subdirectories in `simulations/logs` and `simulations/plots`. Each experiment,
+mode, duration and total offered rate has its own directory, for example
+`experiment2/handover/300s/85Mbps/`. Use `--workload downloads` to select
+the previous SpaceGEN Downloads distribution and its existing results
+directly under `poisson-uniform/`. The same selection applies to `--step plot`.
 
-The plotter reads tuned MPOrb results from `omega-shuffle10-boost095/` and can
-reuse other controllers from the original results directories. It checks that
-mixed runs have matching arrival and handover inputs. Figures go directly under
-`simulations/plots/evaluationWorkload/experiment1/` and `experiment2/`.
-Use `--legacy-results` with `--step plot` to regenerate the previous figures
-under `simulations/plots/evaluationWorkload/oldResults/`.
-
-Download sizes come from the [SpaceGEN](https://github.com/ConnectedSystemsLab/SpaceGEN)
-download model released with [StarCDN (SIGCOMM 2025)](https://doi.org/10.1145/3718958.3754345).
-The bundled 66-point distribution comes from `data/downloads/correlation.txt`
+Object sizes come from the [SpaceGEN](https://github.com/ConnectedSystemsLab/SpaceGEN)
+models released with [StarCDN (SIGCOMM 2025)](https://doi.org/10.1145/3718958.3754345).
+The bundled 84-point Web distribution comes from `data/web/correlation.txt`
 at commit `158cd35785ab1e2236d830f4eeef8a7f944c1790`. Each row's object weight
 is multiplied by its total popularity across the nine locations to sample
 requests. Size buckets are converted from decimal KB to bytes. Use
-`--spacegen-dir /path/to/SpaceGEN` to derive the distribution directly from
-a checkout. The bundled distribution has a mean of about 713 kB.
+`--spacegen-dir /path/to/SpaceGEN` to derive the selected distribution directly
+from a checkout. Web has a mean of 303.72 kB and sizes from 1 kB to 1.5 GB.
 
-The simulator uses open-loop log-normal arrival gaps, with shape 1 by default
-as in the less bursty workload in [m3 (SIGCOMM 2024), §5.1](https://cs.stanford.edu/~keithw/sigcomm2024/sigcomm24-final408-acmpaginated.pdf#page=9).
-These are synthetic arrivals. `--load` scales the initial feasible rates
-used to set each pair's mean offered load. This load stays fixed across
-events and is independent of the number of subflows a download opens.
-`--arrival-sigma` changes burstiness. Each trial uses one saved schedule for
-all selected controllers, including the same request times, sizes and pairs.
-Arrivals start at 2 s and finish before a drain period of up to 15 s.
+The workload uses a single open-loop Poisson process, following the central
+scheduling of short flows in [MMPTCP, Table I experiment](https://www.research.ed.ac.uk/files/28663685/mks_infocom_paper.pdf#page=5).
+Here each arrival independently selects one configured endpoint pair uniformly
+and samples a SpaceGEN size. The next request does not wait for a completion.
+The arrival rate in requests/s is `100e6 × load / (8 × mean size in bytes)`.
+The default `--load 0.85` gives about 34.98 Web requests/s and **85 Mbps total**
+expected payload during the arrival window. Requests start after 2 s and
+stop before a drain period of up to 15 s. In `runs.csv`, `offered_mbps`
+records the target and `realised_offered_mbps` counts all requested payload,
+including unfinished downloads, divided by the arrival window in seconds.
+
+Neither K nor link capacity changes the total offered rate. In Experiment 2
+each of A, B and C receives a third of the requests in expectation (28.33 Mbps
+each). Experiment 5 offers 42.5 Mbps per pair even when A has a 20 Mbps link.
+Experiment 6 offers 85 Mbps across eight pairs on 63 Mbps of core capacity.
+Independent random streams for times, pairs and sizes let every controller
+and every K replay the same requests for a given trial. Changing the number
+of pairs preserves the request times and sizes.
+
+For the historical capacity-weighted Downloads workload use `--arrival-model lognormal`.
+`--arrival-sigma` also selects that mode. To replot tuned Omega results for
+Experiments 1 and 2 with matching saved baselines, run
+
+```sh
+python3 runEvaluationWorkload.py --experiments 1 2 --arrival-model lognormal --step plot
+```
+
+These results use `omega-shuffle10-boost095/` and the earlier
+`load0.85-sigma1/` layout. Use `--legacy-results --step plot` for the
+pre-tuning figures. The mechanism and Delta admission sweeps keep their
+original log-normal schedules for reproducibility.
 
 The runner records one compact row per download and one-second counters
 for application goodput, received payload by rank, and core-link wire bytes.
@@ -138,8 +196,10 @@ than 10 MB. Each download's goodput is its size divided by its FCT. FCT starts
 at the scheduled request time and includes connection setup. Each point
 averages the per-trial means, and its bars show ±1 sample standard deviation
 when at least two trials have completed long downloads. Offered and completed
-counts are in `fct_by_size.csv`. Experiment 6 also plots goodput by group and
-TCP payload on Red's added path over time.
+counts are in `fct_by_size.csv`. The five default Web schedules contain 74
+requests over 10 MB per setting. Check completion counts because large
+requests can still be active at the cutoff. Experiment 6 also
+plots goodput by group and TCP payload on Red's added path over time.
 
 Experiments 1 and 2 also produce `workload_summary_table.pdf` and
 `workload_breakdown_table.pdf`, with one page per selected sweep point. The
@@ -245,6 +305,40 @@ directory. The replay checks that each actual scheduler is cwnd-bounded
 `utilizationAware`. `trace/scheduler.csv` records the verified mode and redirect
 counts per 100 ms, including redirects from B/C rank 1. The runner requires this
 trace before it accepts a completed replay.
+
+### Experiment 2 Delta admission sweep
+
+Run the paired K=5, trial 3 comparison from `simulations/pythonScripts`
+after building the release libraries for all controllers, including the
+updated `orbtcp`, `mporb`, `mporbExperiments` and `leocc`.
+
+```sh
+python3 runDeltaAdmissionSweep.py --cores 4
+```
+
+The runner regenerates the 300 s SpaceGEN schedule at load 0.85 and sigma 1,
+then stops each simulation at 60 s with arrivals still active. It tests
+`Omega` and `OmegaStartup` at 0, 64, 100, 250, 500 and 1000 decimal kB
+of cumulative acknowledged payload. Zero admits the connection immediately.
+The threshold delays both Delta advertisement and the shared mean used
+by startup. Startup rounds still elapse while the gate is closed. Each
+comparison protocol runs once on the same inputs.
+
+The output folder is
+`simulations/experiments/evaluationMechanismSweep/experiment2-V5-Run3-60s-delta-admission/`.
+Open `summary.html` or `summary.md` for the two tables. `short_fct.csv` and
+`large_goodput.csv` include completion counts and unrounded statistics.
+FCT uses each case's completed requests. Goodput for downloads over 1 MB
+through 10 MB uses median rates for the same requests completed by every
+selected case. Changing the set of thresholds can change this common sample.
+The CSV also includes the median and mean across each case's own completions.
+Each controller has a separate log and per-request CSV in `logs/` and `results/`.
+
+Use `--thresholds-kb 0 50 100 200` to select a different set and
+`--output PATH` for a separate directory. `--step prepare` writes the inputs.
+The default command reuses matching completed runs. `--step summarize`
+rebuilds just the tables using the selected thresholds, without loading
+the simulator. Supply the same thresholds and output directory for this step.
 
 ### Omega mechanism sweep
 
@@ -491,10 +585,9 @@ Experiments A and B pin the historical 5% shuffle fraction and `0.75` gates.
 
 Inputs, results, logs and bulk-transfer figures for new runs use
 `evaluation/omega-shuffle10-boost095/experimentX/<mode>/<duration>s/` beneath
-their respective simulation directories. The workload runner uses the same
-layout under `evaluationWorkload`, followed by `load<load>-sigma<sigma>/`.
-Workload figures for Experiments 1 and 2 use the standard plot folders described
-above. Use `--step plot --legacy-results` with either runner to plot earlier
+their respective simulation directories. The [finite-download suite](#mporb-workload-evaluation)
+uses `evaluationWorkload/poisson-uniform/web/experimentX/<mode>/<duration>s/<rate>Mbps/` by default.
+Use `--step plot --legacy-results` with either runner to plot pre-tuning
 results. A/B use `clean` and Experiments 2 and 5 use `handover`.
 Experiments 1, 3 and 4 include the variant in `<mode>`. The two Experiment 1
 variants use `static-handover` and `dynamic-handover`. The new matrix requires
