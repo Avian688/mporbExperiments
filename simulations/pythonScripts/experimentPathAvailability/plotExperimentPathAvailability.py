@@ -304,7 +304,7 @@ def plot_regions(plt, output, ranks, availability, rtt):
     if selected:
         from matplotlib.lines import Line2D
 
-        fig, ax = plt.subplots(figsize=(4.5, 1.2), layout='constrained')
+        fig, ax = plt.subplots(figsize=(4.5, 2), layout='constrained')
         for group in selected:
             rows = [row for row in rtt if row['group'] == group]
             mean = np.array([row['mean_rank_rtt_ms'] for row in rows])
@@ -317,14 +317,14 @@ def plot_regions(plt, output, ranks, availability, rtt):
                     color=style['color'], linestyle='--', linewidth=.8, alpha=.7)
             ax.plot(ranks, mean, **style)
         ax.set(xlabel=r'Required paths ($K$)', ylabel='Mean RTT (ms)')
-        ax.xaxis.label.set_size(8)
-        ax.yaxis.label.set_size(8)
-        ax.tick_params(labelsize=7, length=2, pad=1)
+        ax.xaxis.label.set_size(9)
+        ax.yaxis.label.set_size(9)
+        ax.tick_params(labelsize=8, length=2.5, pad=2)
         format_axis(ax)
         handles, labels = ax.get_legend_handles_labels()
         handles.append(Line2D([], [], color='.35', linestyle='--', linewidth=.8))
         ax.legend(handles, [*labels, 'Shortest path'], loc='lower center', bbox_to_anchor=(.5, 1),
-                  ncols=3, fontsize=6.5, frameon=False, handlelength=1.4, columnspacing=1, borderpad=.15)
+                  ncols=3, fontsize=8, frameon=False, handlelength=1.4, columnspacing=.9, borderpad=.15)
         fig.savefig(output / 'regional_rtt_overhead.pdf')
         plt.close(fig)
 

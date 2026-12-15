@@ -76,7 +76,7 @@ replacement. Distinct-satellite pairs with no route count as unavailable.
 The error bars use only each pair's qualifying seconds, and pairs with no
 qualifying seconds do not contribute.
 `regional_rtt_overhead.pdf` shows the same five groups at the OrbCC paper RTT
-figure size of 4.5 × 1.2 inches. Solid lines show mean propagation RTT of the
+figure width of 4.5 inches and a height of 2 inches. Solid lines show mean propagation RTT of the
 Kth path, with shading of one standard deviation each side of the mean.
 Dashed lines show mean shortest-path RTT for the same pair-seconds where the
 Kth path exists.
