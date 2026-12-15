@@ -150,7 +150,7 @@ def prepare_workload_shuffle(staging, source):
         originals.append(original)
         common = dict(original, duration=stop, suite=WORKLOAD_SHUFFLE,
                       mechanism_capture_s=(start, stop), mechanism_comparison_s=comparison)
-        for controller, cap in (('Omega', 0.05), ('OmegaBoost10', 0.10)):
+        for controller, cap in (('Omega', 0.10), ('OmegaBoost10', 0.20)):
             specs.append(dict(common, config=f'{controller}_{stem}', controller=controller,
                               varied_parameter='omega_boost_cap', parameter_value=cap, omega_boost_cap=cap,
                               delta_shuffle_fraction=0.10, delta_shuffle_threshold=evaluation.OMEGA_SHUFFLE_THRESHOLD,
@@ -463,7 +463,7 @@ def main():
     if args.suite == SHUFFLE_AFTER_1MB:
         default_output = ROOT / f'experiment2-{ADMISSION_REPLAY.stem}-{ADMISSION_REPLAY.stop}s-{SHUFFLE_AFTER_1MB}'
     elif args.suite == WORKLOAD_SHUFFLE:
-        default_output = ROOT / 'experiment1-V20-Run1-Run2-workload-shuffle090-boost-cap'
+        default_output = ROOT / 'experiment1-V20-Run1-Run2-workload-shuffle090-boost10-vs20'
     elif args.suite != DEFAULT_SUITE:
         suffix = f'{LONG_FLOWS}-handover' if args.suite == LONG_FLOWS else args.suite
         default_output = default_output.with_name(f'{default_output.name}-{suffix}')

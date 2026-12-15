@@ -441,8 +441,8 @@ python3 runEvaluationMechanismSweep.py --experiment 1 --suite workload-shuffle -
 
 Each trial compares current MPOrb, `OmegaBoost10` and uncoupled OrbCC. Both MPOrb
 cases use 10% shuffling with a `0.90` shuffle threshold and enable the tapered
-boost below `0.95`. Current MPOrb caps the boost gain at 5%. `OmegaBoost10` caps
-it at 10%. Rebuild `mporb` to register the new controller. All three cases use
+boost below `0.95`. Current MPOrb caps the boost gain at 10%. The variant
+registered as `OmegaBoost10` caps it at 20%. All three cases use
 `defaultCwnd`.
 Preparation copies the saved 300 s Poisson arrivals and handovers when available.
 Without saved inputs it uses the current generator and trial seeds for the same
@@ -450,7 +450,7 @@ Without saved inputs it uses the current generator and trial seeds for the same
 
 Trial 1 captures 220–270 s and compares 226–270 s around B's 100 MB download at
 226.030551 s. Trial 2 captures 92–115 s and compares 97–104 s. Both replay from
-0 s. The six runs write to `evaluationMechanismSweep/experiment1-V20-Run1-Run2-workload-shuffle090-boost-cap/`
+0 s. The six runs write to `evaluationMechanismSweep/experiment1-V20-Run1-Run2-workload-shuffle090-boost10-vs20/`
 under the simulations' `experiments` directory. `summary.csv` includes A's
 goodput and `per_link.csv` and `per_rank.csv` show where the traffic went.
 `window_updates_by_size_age.csv` groups Omega commits by pair, rank, link,

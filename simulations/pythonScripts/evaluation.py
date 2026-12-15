@@ -17,7 +17,7 @@ PARETO_NED = NED.with_name('EvaluationPareto.ned')
 PROTOCOLS = {
     'Delta': (*ORIGINAL_PROTOCOLS['Delta'][:2], 'Delta', '#EB0909'),
     'Omega': (*ORIGINAL_PROTOCOLS['Omega'][:2], 'MPOrb', '#FF9500'),
-    'OmegaBoost10': ('MpOrb', 'MpOrbOmegaBoost10', 'MPOrb 10% boost', '#AD6200'),
+    'OmegaBoost10': ('MpOrb', 'MpOrbOmegaBoost10', 'MPOrb 20% boost cap', '#AD6200'),
     'OmegaStartup': ('MpOrb', 'MpOrbOmegaStartup', 'MPOrb startup', '#8B47A5'),
     'Alpha': (*ORIGINAL_PROTOCOLS['Alpha'][:2], 'Alpha', '#0C5DA5'),
     'OrbUncoupled': (*ORIGINAL_PROTOCOLS['OrbUncoupled'][:2], 'OrbCC uncoupled', '#8C7300'),

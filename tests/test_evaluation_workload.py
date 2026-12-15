@@ -479,7 +479,7 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 self.assertEqual({case['arrivals'] for case in cases}, {f'arrivals/V20_Run{trial}.csv'})
                 baseline, boosted, uncoupled = cases
                 self.assertEqual([case['controller'] for case in cases], ['Omega', 'OmegaBoost10', 'OrbUncoupled'])
-                self.assertEqual([case.get('omega_boost_cap') for case in cases], [0.05, 0.10, None])
+                self.assertEqual([case.get('omega_boost_cap') for case in cases], [0.10, 0.20, None])
                 self.assertEqual({key for key in baseline if baseline[key] != boosted[key]},
                                  {'config', 'controller', 'omega_boost_cap', 'parameter_value'})
                 for case in cases:
