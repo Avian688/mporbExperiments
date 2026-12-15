@@ -75,11 +75,11 @@ attached to different satellites after the same brief-handover sample
 replacement. Distinct-satellite pairs with no route count as unavailable.
 The error bars use only each pair's qualifying seconds, and pairs with no
 qualifying seconds do not contribute.
-`regional_rtt_overhead.pdf` shows the same five groups on one axis. Solid
-lines show the median propagation RTT of the Kth path. Dashed lines show the
-median shortest-path RTT for the same pair-seconds where the Kth path exists.
-The legend shows the median per-sample excess over the shortest path and its
-standard deviation at K=10.
+`regional_rtt_overhead.pdf` shows the same five groups at the OrbCC paper RTT
+figure size of 4.5 × 1.2 inches. Solid lines show mean propagation RTT of the
+Kth path, with shading of one standard deviation each side of the mean.
+Dashed lines show mean shortest-path RTT for the same pair-seconds where the
+Kth path exists.
 `regional_availability.csv` and `regional_rank_rtt.csv` contain the underlying
 summaries for all groups, including RTT overhead variance in ms².
 

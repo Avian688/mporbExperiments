@@ -245,8 +245,12 @@ def study_summary(root, output):
                        median_overhead_ms=median, p95_overhead_ms=p95)
             if group_shortest is not None:
                 shortest = group_shortest[available]
+                rank_rtt = shortest + values
                 row['median_shortest_rtt_ms'] = np.median(shortest) if shortest.size else np.nan
-                row['median_rank_rtt_ms'] = np.median(shortest + values) if shortest.size else np.nan
+                row['median_rank_rtt_ms'] = np.median(rank_rtt) if rank_rtt.size else np.nan
+                row['mean_shortest_rtt_ms'] = shortest.mean() if shortest.size else np.nan
+                row['mean_rank_rtt_ms'] = rank_rtt.mean() if rank_rtt.size else np.nan
+                row['rank_rtt_sd_ms'] = rank_rtt.std() if rank_rtt.size else np.nan
                 row['overhead_variance_ms2'] = values.var(dtype=np.float64) if values.size else np.nan
             rows.append(row)
     write_csv(output / 'rank_rtt.csv', rtt_rows)
@@ -298,21 +302,29 @@ def plot_regions(plt, output, ranks, availability, rtt):
         plt.close(fig)
 
     if selected:
-        fig, ax = plt.subplots(figsize=(8.5, 4.5), layout='constrained')
+        from matplotlib.lines import Line2D
+
+        fig, ax = plt.subplots(figsize=(4.5, 1.2), layout='constrained')
         for group in selected:
             rows = [row for row in rtt if row['group'] == group]
-            last = rows[-1]
-            spread = (f"+{last['median_overhead_ms']:.1f} ± {np.sqrt(last['overhead_variance_ms2']):.1f} ms"
-                      if last['samples'] else 'unavailable')
-            style = {**styles[group], 'linestyle': '-', 'label': f'{group} ({spread})'}
-            ax.plot(ranks, [row['median_shortest_rtt_ms'] for row in rows],
-                    color=style['color'], linestyle='--', linewidth=1, alpha=.6)
-            ax.plot(ranks, [row['median_rank_rtt_ms'] for row in rows], **style)
-        ax.set(xlabel=r'Required paths ($K$)', ylabel='Median propagation RTT (ms)')
+            mean = np.array([row['mean_rank_rtt_ms'] for row in rows])
+            sd = np.array([row['rank_rtt_sd_ms'] for row in rows])
+            style = {**styles[group], 'linestyle': '-', 'markersize': 2.4, 'linewidth': 1,
+                     'label': group.removeprefix('Within ').replace(' ↔ ', '–')}
+            ax.fill_between(ranks, np.maximum(0, mean - sd), mean + sd,
+                            color=style['color'], alpha=.12, linewidth=0)
+            ax.plot(ranks, [row['mean_shortest_rtt_ms'] for row in rows],
+                    color=style['color'], linestyle='--', linewidth=.8, alpha=.7)
+            ax.plot(ranks, mean, **style)
+        ax.set(xlabel=r'Required paths ($K$)', ylabel='Mean RTT (ms)')
+        ax.xaxis.label.set_size(8)
+        ax.yaxis.label.set_size(8)
+        ax.tick_params(labelsize=7, length=2, pad=1)
         format_axis(ax)
-        ax.legend(loc='lower center', bbox_to_anchor=(.5, 1), ncols=2, fontsize='small', frameon=False,
-                  title=f'Dashed lines show matched shortest-path RTT\n'
-                        f'Legend shows extra RTT at K={ranks[-1]} (median ± SD)')
+        handles, labels = ax.get_legend_handles_labels()
+        handles.append(Line2D([], [], color='.35', linestyle='--', linewidth=.8))
+        ax.legend(handles, [*labels, 'Shortest path'], loc='lower center', bbox_to_anchor=(.5, 1),
+                  ncols=3, fontsize=6.5, frameon=False, handlelength=1.4, columnspacing=1, borderpad=.15)
         fig.savefig(output / 'regional_rtt_overhead.pdf')
         plt.close(fig)
 
