@@ -68,10 +68,15 @@ combines East Asia and Pacific with West and South Asia.
 at least K paths for each within-region or cross-region group. Error bars show
 one standard deviation across the sampled pairs' time-averaged availability,
 clipped to 0–100%. The legend gives each group's pair count.
+`regional_path_availability_selected.pdf` keeps the three within-region
+groups for the Americas, Europe and Asia–Pacific, plus Americas–Europe and
+Asia–Pacific–Europe.
 `regional_rtt_overhead.pdf` shows median extra propagation RTT relative to the
-shortest route, using original observations in which each rank exists.
+shortest route for the same five groups, using original observations in which
+each rank exists. Shading shows one standard deviation either side of the
+median, with the lower bound clipped at zero.
 `regional_availability.csv` and `regional_rank_rtt.csv` contain the underlying
-summaries.
+summaries for all groups, including RTT overhead variance in ms².
 
 Use `--step plot` to regenerate the figures, `--step generate` to inspect
 the inputs, or `--duration 17` to exercise the first handover in a short run.
