@@ -61,11 +61,17 @@ observations. One plot shows the available samples for each rank and another
 uses only the pair-seconds with all ten paths. The availability CSV also
 includes the four 25-minute blocks and the shared-satellite fraction.
 
-The `regional/` plots and `regional_availability.csv` use the full saved
-run and group pairs by both terminal locations. The Americas combine North
-and Latin America, and Asia–Pacific combines East Asia and Pacific with West
-and South Asia. There is one plot per sampled within-region or cross-region
-group. Each plot shows both availability curves and its pair count.
+The regional plots use the full saved run and group pairs by both terminal
+locations. The Americas combine North and Latin America, and Asia–Pacific
+combines East Asia and Pacific with West and South Asia.
+`regional_path_availability.pdf` shows the mean fraction of pair-seconds with
+at least K paths for each within-region or cross-region group. Error bars show
+one standard deviation across the sampled pairs' time-averaged availability,
+clipped to 0–100%. The legend gives each group's pair count.
+`regional_rtt_overhead.pdf` shows median extra propagation RTT relative to the
+shortest route, using original observations in which each rank exists.
+`regional_availability.csv` and `regional_rank_rtt.csv` contain the underlying
+summaries.
 
 Use `--step plot` to regenerate the figures, `--step generate` to inspect
 the inputs, or `--duration 17` to exercise the first handover in a short run.

@@ -4,7 +4,6 @@ import csv
 import gzip
 import json
 import math
-import re
 
 import numpy as np
 
@@ -200,31 +199,68 @@ def study_summary(root, output):
             group_qualified = qualified[start:end, mask]
             rows = regional_availability if label in regions else availability
             for rank in ranks:
-                available = (group_counts >= rank).sum()
+                has_paths = group_counts >= rank
                 budget = (group_qualified >= rank).sum()
-                rows.append(dict(group=label, start_s=start, end_s=end, k=rank, pairs=int(mask.sum()),
-                                 pair_seconds=n, attachment_available_pct=attachment_pct,
-                                 direct_same_satellite_pct=direct_pct,
-                                 path_available_pct=100 * available / n,
-                                 within_rtt_budget_pct=100 * budget / n))
+                row = dict(group=label, start_s=start, end_s=end, k=rank, pairs=int(mask.sum()),
+                           pair_seconds=n, attachment_available_pct=attachment_pct,
+                           direct_same_satellite_pct=direct_pct,
+                           path_available_pct=100 * has_paths.mean(),
+                           within_rtt_budget_pct=100 * budget / n)
+                if label in regions:
+                    row['between_pair_sd_pct'] = 100 * has_paths.mean(axis=0).std()
+                rows.append(row)
     write_csv(output / 'availability.csv', availability)
     write_csv(output / 'regional_availability.csv', regional_availability)
 
-    rtt_rows = []
-    for label, mask in groups.items():
+    rtt_rows, regional_rtt = [], []
+    for label, mask in (groups | regions).items():
         if not mask.any():
             continue
+        rows = regional_rtt if label in regions else rtt_rows
         for rank in ranks:
             values = overhead[:, mask, rank - 1]
             values = values[np.isfinite(values)]
             median, p95 = np.percentile(values, [50, 95]) if values.size else (np.nan, np.nan)
-            rtt_rows.append(dict(group=label, rank=rank, samples=values.size,
-                                 median_overhead_ms=median, p95_overhead_ms=p95))
+            rows.append(dict(group=label, rank=rank, samples=values.size,
+                             median_overhead_ms=median, p95_overhead_ms=p95))
     write_csv(output / 'rank_rtt.csv', rtt_rows)
+    write_csv(output / 'regional_rank_rtt.csv', regional_rtt)
     complete_rtt = summarize_complete_rtt(counts, overhead)
     write_csv(output / 'rank_rtt_all_10_paths.csv', complete_rtt)
     full_availability = [row for row in availability if row['start_s'] == 0 and row['end_s'] == duration]
-    return ranks, full_availability, rtt_rows, complete_rtt, regional_availability
+    return ranks, full_availability, rtt_rows, complete_rtt, regional_availability, regional_rtt
+
+
+def plot_regions(plt, output, ranks, availability, rtt):
+    groups = sorted({row['group'] for row in availability}, key=lambda group: (not group.startswith('Within '), group))
+    markers = ('o', 's', '^', 'D', 'v', 'P', 'X', 'h', '<', '>')
+    shifts = np.linspace(-.23, .23, len(groups)) if len(groups) > 1 else [0]
+    availability_fig, availability_ax = plt.subplots(figsize=(7.5, 4.5), layout='constrained')
+    rtt_fig, rtt_ax = plt.subplots(figsize=(7.5, 4.5), layout='constrained')
+    for index, (group, shift) in enumerate(zip(groups, shifts)):
+        rows = [row for row in availability if row['group'] == group]
+        mean = np.array([row['path_available_pct'] for row in rows])
+        sd = np.array([row['between_pair_sd_pct'] for row in rows])
+        errors = [np.minimum(mean, sd), np.minimum(100 - mean, sd)]
+        style = dict(color=plt.get_cmap('tab10')(index), marker=markers[index],
+                     linestyle='-' if group.startswith('Within ') else '--', linewidth=1.3,
+                     markersize=4, label=f"{group} ({rows[0]['pairs']} pairs)")
+        availability_ax.errorbar(ranks + shift, mean, yerr=errors, elinewidth=.7, capsize=2, **style)
+        rtt_ax.plot(ranks, [row['median_overhead_ms'] for row in rtt if row['group'] == group], **style)
+
+    availability_ax.set(xlabel=r'Required paths ($K$)', ylabel='K path availability (%)', ylim=(-2, 102))
+    rtt_ax.set(xlabel='Edge-disjoint path rank', ylabel='Median extra propagation RTT (ms)')
+    rtt_ax.set_ylim(bottom=0)
+    for figure, axis, name in (
+        (availability_fig, availability_ax, 'regional_path_availability'),
+        (rtt_fig, rtt_ax, 'regional_rtt_overhead'),
+    ):
+        axis.set(xticks=ranks, xlim=(.65, ranks[-1] + .35))
+        axis.grid(axis='y', alpha=.24)
+        axis.spines[['top', 'right']].set_visible(False)
+        axis.legend(loc='lower center', bbox_to_anchor=(.5, 1), ncols=2, fontsize='small', frameon=False)
+        figure.savefig(output / f'{name}.pdf')
+        plt.close(figure)
 
 
 def plot(root, output):
@@ -234,7 +270,7 @@ def plot(root, output):
     from matplotlib.lines import Line2D
 
     output.mkdir(parents=True, exist_ok=True)
-    ranks, availability, rtt, complete_rtt, regional_availability = study_summary(root, output)
+    ranks, availability, rtt, complete_rtt, regional_availability, regional_rtt = study_summary(root, output)
 
     def axes(xlabel, ylabel, ticks=ranks):
         figure, axis = plt.subplots(figsize=(5.2, 3.15), layout='constrained')
@@ -257,20 +293,7 @@ def plot(root, output):
         fig.savefig(output / f'{filename}.pdf')
         plt.close(fig)
 
-    regional_output = output / 'regional'
-    regional_output.mkdir(exist_ok=True)
-    for group in dict.fromkeys(row['group'] for row in regional_availability):
-        rows = [row for row in regional_availability if row['group'] == group]
-        fig, ax = axes(r'Required paths ($K$)', r'Pair-seconds with at least $K$ paths (%)')
-        ax.plot(ranks, [row['path_available_pct'] for row in rows],
-                color=STYLES[0][0], marker='o', label='All saved paths')
-        ax.plot(ranks, [row['within_rtt_budget_pct'] for row in rows],
-                color=STYLES[2][0], marker='^', linestyle='--', label='Within 20 ms of shortest')
-        ax.set(title=f"{group} ({rows[0]['pairs']} pairs)", ylim=(-2, 102))
-        ax.legend(loc='best', fontsize='small')
-        filename = re.sub(r'[^a-z0-9]+', '_', group.lower())
-        fig.savefig(regional_output / f'{filename}.pdf')
-        plt.close(fig)
+    plot_regions(plt, output, ranks, regional_availability, regional_rtt)
 
     fig, ax = axes('Edge-disjoint path rank', 'Extra propagation RTT (ms)')
     for band, (colour, marker) in zip(BANDS, STYLES):
