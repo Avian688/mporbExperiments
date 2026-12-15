@@ -10,12 +10,14 @@ from experiments import MSS, PROTOCOLS as ORIGINAL_PROTOCOLS, SIM_DIR, general, 
 
 ROOT = SIM_DIR / 'experiments' / 'evaluation'
 OMEGA_PROFILE = 'omega-shuffle10-boost095'
+OMEGA_SHUFFLE_THRESHOLD = 0.90
 NED = SIM_DIR.parent / 'src' / 'evaluation' / 'EvaluationDumbbell.ned'
 PARETO_NED = NED.with_name('EvaluationPareto.ned')
 # Reuse the OrbCC figure palette across the numbered and mechanism plots.
 PROTOCOLS = {
     'Delta': (*ORIGINAL_PROTOCOLS['Delta'][:2], 'Delta', '#EB0909'),
     'Omega': (*ORIGINAL_PROTOCOLS['Omega'][:2], 'MPOrb', '#FF9500'),
+    'OmegaBoost10': ('MpOrb', 'MpOrbOmegaBoost10', 'MPOrb 10% boost', '#AD6200'),
     'OmegaStartup': ('MpOrb', 'MpOrbOmegaStartup', 'MPOrb startup', '#8B47A5'),
     'Alpha': (*ORIGINAL_PROTOCOLS['Alpha'][:2], 'Alpha', '#0C5DA5'),
     'OrbUncoupled': (*ORIGINAL_PROTOCOLS['OrbUncoupled'][:2], 'OrbCC uncoupled', '#8C7300'),
@@ -222,7 +224,7 @@ def config_lines(spec, controller, *, workload=False):
     paths, rtts = spec['paths'], spec['rtts']
     window_updates = spec.get('mechanism_window_updates', False)
     capture = spec.get('mechanism_capture_s') if workload else None
-    omega = controller in ('Omega', 'OmegaStartup', 'OmegaNonEdgeDisjoint')
+    omega = controller in ('Omega', 'OmegaBoost10', 'OmegaStartup', 'OmegaNonEdgeDisjoint')
     tuned_omega = omega and experiment not in MECHANISMS
     boost_threshold = spec.get('omega_boost_threshold', 0.95 if tuned_omega else 0.75)
     boost_assignment = f'**.tcp.omegaBoostThreshold = {boost_threshold:g}'
@@ -280,7 +282,7 @@ def config_lines(spec, controller, *, workload=False):
     shuffle_fraction = '0.10' if tuned_omega else '0.05'
     if 'delta_shuffle_fraction' in spec:
         shuffle_fraction = f'{spec["delta_shuffle_fraction"]:g}'
-    shuffle_threshold = spec.get('delta_shuffle_threshold', 0.75)
+    shuffle_threshold = spec.get('delta_shuffle_threshold', OMEGA_SHUFFLE_THRESHOLD if tuned_omega else 0.75)
     drop_queue = 'LeoccQueue' if leocc else 'DropTailQueue'
     queue_type = 'MpOrbDeltaQueue' if shuffle else ('PintQueue' if controller in ('Alpha', 'OrbUncoupled') else drop_queue)
     path_rtts = [rtt for connection in rtts[:spec['foreground']] for rtt in connection]

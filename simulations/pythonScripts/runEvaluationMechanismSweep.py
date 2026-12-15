@@ -150,13 +150,10 @@ def prepare_workload_shuffle(staging, source):
         originals.append(original)
         common = dict(original, duration=stop, suite=WORKLOAD_SHUFFLE,
                       mechanism_capture_s=(start, stop), mechanism_comparison_s=comparison)
-        for label, parameter, fraction, threshold in (
-                ('Omega', 'baseline', 0.10, 0.75), ('OmegaShuffle00', 'delta_shuffle_fraction', 0., 0.75),
-                ('OmegaShuffle05', 'delta_shuffle_fraction', 0.05, 0.75),
-                ('OmegaShuffleThreshold90', 'delta_shuffle_threshold', 0.10, 0.90)):
-            value = {'delta_shuffle_fraction': fraction, 'delta_shuffle_threshold': threshold}.get(parameter)
-            specs.append(dict(common, config=f'{label}_{stem}', varied_parameter=parameter, parameter_value=value,
-                              delta_shuffle_fraction=fraction, delta_shuffle_threshold=threshold,
+        for controller, cap in (('Omega', 0.05), ('OmegaBoost10', 0.10)):
+            specs.append(dict(common, config=f'{controller}_{stem}', controller=controller,
+                              varied_parameter='omega_boost_cap', parameter_value=cap, omega_boost_cap=cap,
+                              delta_shuffle_fraction=0.10, delta_shuffle_threshold=evaluation.OMEGA_SHUFFLE_THRESHOLD,
                               omega_boost_threshold=0.95, delta_min_acked_bytes=0))
         specs.append(dict(common, config=f'OrbUncoupled_{stem}', controller='OrbUncoupled',
                           varied_parameter='controller', parameter_value='OrbUncoupled'))
@@ -282,6 +279,7 @@ def summarize(output, specs):
         results.append(dict(config=name, controller=spec['controller'], trial=spec['trial'],
                             comparison_start_s=window[0], comparison_end_s=window[1],
                             **{key: spec.get(key) for key in SETTINGS},
+                            **({'omega_boost_cap': spec.get('omega_boost_cap')} if spec.get('suite') == WORKLOAD_SHUFFLE else {}),
                             **{f'{label}_goodput_mbps': delivered[pair] * to_mbps for pair, label in enumerate(PAIRS)},
                             total_goodput_mbps=stats['goodput_mbps'], demand_jain=stats['mean_second_demand_jain'],
                             demand_r_fair=1 - stats['mean_second_demand_r_fair'], fairness_bins=stats['fairness_bins'],
@@ -339,7 +337,7 @@ def summarize_workload_shuffle(output, specs):
         labels = dict(config=name, trial=spec['trial'], comparison_start_s=window[0], comparison_end_s=window[1])
         downloads = downloads_by_id(output, spec)
         focus = focus_downloads(spec, downloads)
-        if spec['controller'] == 'Omega':
+        if spec['controller'] != 'OrbUncoupled':
             grouped = {}
             for row in comparison_rows(trace / 'window_updates.csv', window, 'time_s'):
                 pair, arrival, size = downloads[row['flow_id']]
@@ -465,7 +463,7 @@ def main():
     if args.suite == SHUFFLE_AFTER_1MB:
         default_output = ROOT / f'experiment2-{ADMISSION_REPLAY.stem}-{ADMISSION_REPLAY.stop}s-{SHUFFLE_AFTER_1MB}'
     elif args.suite == WORKLOAD_SHUFFLE:
-        default_output = ROOT / 'experiment1-V20-Run1-Run2-workload-shuffle'
+        default_output = ROOT / 'experiment1-V20-Run1-Run2-workload-shuffle090-boost-cap'
     elif args.suite != DEFAULT_SUITE:
         suffix = f'{LONG_FLOWS}-handover' if args.suite == LONG_FLOWS else args.suite
         default_output = default_output.with_name(f'{default_output.name}-{suffix}')

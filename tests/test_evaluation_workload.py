@@ -156,7 +156,8 @@ class WorkloadEvaluationTests(unittest.TestCase):
                     self.assertIn('**.schedulerMode = "defaultCwnd"', config)
                     self.assertIn(f'**.tcp.omegaBoostThreshold = {boost}', config)
                     self.assertEqual(config.count(f'.deltaShuffleFraction = {fraction}\n'), len(spec['capacities']))
-                    self.assertEqual(config.count('.deltaShuffleThreshold = 0.75\n'), len(spec['capacities']))
+                    threshold = '0.75' if experiment == 'B' else '0.9'
+                    self.assertEqual(config.count(f'.deltaShuffleThreshold = {threshold}\n'), len(spec['capacities']))
             current = evaluation.directory(experiment, variant, handover, 300)
             previous = evaluation.directory(experiment, variant, handover, 300, legacy_results=True)
             self.assertEqual(current, evaluation.ROOT / 'omega-shuffle10-boost095' / previous.relative_to(evaluation.ROOT))
@@ -467,24 +468,30 @@ class WorkloadEvaluationTests(unittest.TestCase):
             mechanism_sweep.prepare(copied, source, suite=mechanism_sweep.WORKLOAD_SHUFFLE)
             specs = json.loads((output / 'matrix.json').read_text())
             configs = (output / 'evaluation.ini').read_text()
-            self.assertEqual(len(specs), 10)
+            self.assertEqual(len(specs), 6)
             self.assertIn('**.schedulerMode = "defaultCwnd"', configs)
             for trial, start, stop, comparison in mechanism_sweep.SHUFFLE_WINDOWS:
                 cases = [case for case in specs if case['trial'] == trial]
                 self.assertEqual({case['duration'] for case in cases}, {stop})
                 self.assertEqual({tuple(case['mechanism_comparison_s']) for case in cases}, {comparison})
                 self.assertEqual({case['arrivals'] for case in cases}, {f'arrivals/V20_Run{trial}.csv'})
-                self.assertEqual([(case.get('delta_shuffle_fraction'), case.get('delta_shuffle_threshold'))
-                                  for case in cases], [(0.1, 0.75), (0., 0.75), (0.05, 0.75), (0.1, 0.9), (None, None)])
+                baseline, boosted, uncoupled = cases
+                self.assertEqual([case['controller'] for case in cases], ['Omega', 'OmegaBoost10', 'OrbUncoupled'])
+                self.assertEqual([case.get('omega_boost_cap') for case in cases], [0.05, 0.10, None])
+                self.assertEqual({key for key in baseline if baseline[key] != boosted[key]},
+                                 {'config', 'controller', 'omega_boost_cap', 'parameter_value'})
                 for case in cases:
                     section = configs.split(f'[Config {case["config"]}]\n', 1)[1].split('[Config ', 1)[0]
                     self.assertIn(f'sim-time-limit = {stop}s', section)
                     self.assertIn(f'*.diagnosticRecorder.captureStart = {start}s', section)
-                    self.assertIn(f'*.diagnosticRecorder.omega = {str(case["controller"] == "Omega").lower()}', section)
-                    if case['controller'] == 'Omega':
+                    is_omega = case != uncoupled
+                    self.assertIn(f'*.diagnosticRecorder.omega = {str(is_omega).lower()}', section)
+                    if is_omega:
+                        algorithm = evaluation.PROTOCOLS[case['controller']][1]
+                        self.assertIn(f'**.tcp.tcpAlgorithmClass = "{algorithm}"', section)
                         self.assertIn('**.tcp.omegaBoostThreshold = 0.95', section)
-                        self.assertIn(f'deltaShuffleFraction = {case["delta_shuffle_fraction"]:g}', section)
-                        self.assertIn(f'deltaShuffleThreshold = {case["delta_shuffle_threshold"]:g}', section)
+                        self.assertIn('deltaShuffleFraction = 0.1', section)
+                        self.assertIn('deltaShuffleThreshold = 0.9', section)
                 arrivals = mechanism_sweep.downloads_by_id(output, cases[0])
                 self.assertGreater(max(info[1] for info in arrivals.values()), stop)
                 self.assertIn('285s', {at.get('t') for at in ElementTree.parse(output / cases[0]['scenario']).findall('at')})
