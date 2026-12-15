@@ -180,6 +180,8 @@ def study_summary(root, output):
     qualified[seconds, pair_ids] = qualified[seconds + 1, pair_ids]
     direct = states == STATES['direct']
     direct[seconds, pair_ids] = direct[seconds + 1, pair_ids]
+    different_satellites = (states == STATES['core']) | (states == STATES['unreachable'])
+    different_satellites[seconds, pair_ids] = different_satellites[seconds + 1, pair_ids]
     bands = {band: np.array([row['band'] == band for row in pairs]) for band in BANDS}
     atlantic = np.array([row['atlantic'] == '1' for row in pairs])
     groups = {'All sampled': np.ones(len(pairs), dtype=bool), **bands, 'North America–Europe': atlantic}
@@ -202,6 +204,11 @@ def study_summary(root, output):
             group_counts = available_counts[start:end, mask]
             group_qualified = qualified[start:end, mask]
             rows = regional_availability if label in regions else availability
+            if label in regions:
+                eligible = different_satellites[start:end, mask]
+                totals_by_pair = eligible.sum(axis=0)
+                eligible_pairs = totals_by_pair > 0
+                eligible_seconds = int(totals_by_pair.sum())
             for rank in ranks:
                 has_paths = group_counts >= rank
                 budget = (group_qualified >= rank).sum()
@@ -212,6 +219,13 @@ def study_summary(root, output):
                            within_rtt_budget_pct=100 * budget / n)
                 if label in regions:
                     row['between_pair_sd_pct'] = 100 * has_paths.mean(axis=0).std()
+                    available_by_pair = (has_paths & eligible).sum(axis=0)
+                    rates = available_by_pair[eligible_pairs] / totals_by_pair[eligible_pairs]
+                    row.update(different_satellite_pairs=int(eligible_pairs.sum()),
+                               different_satellite_pair_seconds=eligible_seconds,
+                               different_satellite_path_available_pct=(
+                                   100 * available_by_pair.sum() / eligible_seconds if eligible_seconds else np.nan),
+                               different_satellite_between_pair_sd_pct=100 * rates.std() if rates.size else np.nan)
                 rows.append(row)
     write_csv(output / 'availability.csv', availability)
     write_csv(output / 'regional_availability.csv', regional_availability)
@@ -260,20 +274,26 @@ def plot_regions(plt, output, ranks, availability, rtt):
         axis.grid(axis='y', alpha=.24)
         axis.spines[['top', 'right']].set_visible(False)
 
-    for plotted, filename in ((groups, 'regional_path_availability'),
-                              (selected, 'regional_path_availability_selected')):
+    for plotted, filename, different_only in ((groups, 'regional_path_availability', False),
+                                              (selected, 'regional_path_availability_selected', True)):
         if not plotted:
             continue
         fig, ax = plt.subplots(figsize=(7.5, 4.5), layout='constrained')
         shifts = np.linspace(-.23, .23, len(plotted)) if len(plotted) > 1 else [0]
         for group, shift in zip(plotted, shifts):
-            mean = np.array([row['path_available_pct'] for row in series[group]])
-            sd = np.array([row['between_pair_sd_pct'] for row in series[group]])
+            prefix = 'different_satellite_' if different_only else ''
+            mean = np.array([row[f'{prefix}path_available_pct'] for row in series[group]])
+            sd = np.array([row[f'{prefix}between_pair_sd_pct'] for row in series[group]])
             errors = [np.minimum(mean, sd), np.minimum(100 - mean, sd)]
-            ax.errorbar(ranks + shift, mean, yerr=errors, elinewidth=.7, capsize=2, **styles[group])
+            style = styles[group]
+            if different_only:
+                pairs = series[group][0]['different_satellite_pairs']
+                style = {**style, 'label': f'{group} ({pairs} pairs)'}
+            ax.errorbar(ranks + shift, mean, yerr=errors, elinewidth=.7, capsize=2, **style)
         ax.set(xlabel=r'Required paths ($K$)', ylabel='K path availability (%)', ylim=(-2, 102))
         format_axis(ax)
-        ax.legend(loc='lower center', bbox_to_anchor=(.5, 1), ncols=2, fontsize='small', frameon=False)
+        ax.legend(loc='lower center', bbox_to_anchor=(.5, 1), ncols=2, fontsize='small', frameon=False,
+                  title='Terminals attached to different satellites' if different_only else None)
         fig.savefig(output / f'{filename}.pdf')
         plt.close(fig)
 

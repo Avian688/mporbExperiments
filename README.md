@@ -70,7 +70,11 @@ one standard deviation across the sampled pairs' time-averaged availability,
 clipped to 0–100%. The legend gives each group's pair count.
 `regional_path_availability_selected.pdf` keeps the three within-region
 groups for the Americas, Europe and Asia–Pacific, plus Americas–Europe and
-Asia–Pacific–Europe.
+Asia–Pacific–Europe. It conditions availability on both terminals being
+attached to different satellites after the same brief-handover sample
+replacement. Distinct-satellite pairs with no route count as unavailable.
+The error bars use only each pair's qualifying seconds, and pairs with no
+qualifying seconds do not contribute.
 `regional_rtt_overhead.pdf` shows the same five groups on one axis. Solid
 lines show the median propagation RTT of the Kth path. Dashed lines show the
 median shortest-path RTT for the same pair-seconds where the Kth path exists.
