@@ -410,6 +410,31 @@ still unfinished at the replay stop. Outputs go under
 Use `--step prepare` to copy the inputs and write the INI, or `--step run` to
 run previously prepared inputs.
 
+For the static 20 Mb/s sweep point in Experiment 1 with the current 85 Mb/s
+SpaceGEN Web workload, run the shuffle diagnostic from `simulations/pythonScripts`.
+
+```sh
+python3 runEvaluationMechanismSweep.py --experiment 1 --suite workload-shuffle --step all --cores 5
+```
+
+Each trial compares current Omega, Omega with 0% and 5% shuffling, Omega with
+10% shuffling and a `0.90` shuffle threshold, and uncoupled OrbCC. The four Omega
+cases share the `0.95` boost threshold. All five use `defaultCwnd`.
+Preparation copies the saved 300 s Poisson arrivals and handovers when available.
+Without saved inputs it uses the current generator and trial seeds for the same
+300 s schedules. `--source` selects a saved workload directory explicitly.
+
+Trial 1 captures 220–270 s and compares 226–270 s around B's 100 MB download at
+226.030551 s. Trial 2 captures 92–115 s and compares 97–104 s. Both replay from
+0 s. The ten runs write to `evaluationMechanismSweep/experiment1-V20-Run1-Run2-workload-shuffle/`
+under the simulations' `experiments` directory. `summary.csv` includes A's
+goodput and `per_link.csv` and `per_rank.csv` show where the traffic went.
+`window_updates_by_size_age.csv` groups Omega commits by pair, rank, link,
+download size, age since arrival and cwnd-limited state. Its positive and negative
+Delta totals report requested and applied bytes separately. `focused_downloads.csv`
+reports completion and bytes delivered by the replay stop. `focused_download_paths.csv`
+reports new payload by path during the comparison windows.
+
 For three continuously backlogged MPTCP connections on static Experiment 1,
 rebuild `mporbExperiments` and run:
 

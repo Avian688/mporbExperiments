@@ -454,6 +454,47 @@ class WorkloadEvaluationTests(unittest.TestCase):
             self.assertEqual((one['after_1mb_delivered_bytes'], one['after_1mb_fct_s'], one['after_1mb_goodput_mbps']),
                              ('18000000', '', ''))
 
+    def test_workload_shuffle_replays_current_web_schedule_at_v20(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / 'shuffle'
+            mechanism_sweep.prepare(output, suite=mechanism_sweep.WORKLOAD_SHUFFLE)
+            argv = ['runEvaluationWorkload.py', '--experiments', '1', '--variants', 'static', '--values', '20',
+                    '--trials', '2', '--protocols', 'Omega', 'OrbUncoupled', '--step', 'generate']
+            with patch.object(workload, 'ROOT', Path(directory)), patch.object(sys, 'argv', argv):
+                workload.main()
+            source = Path(directory) / 'poisson-uniform/web/experiment1/static-handover/300s/85Mbps'
+            copied = Path(directory) / 'saved-replay'
+            mechanism_sweep.prepare(copied, source, suite=mechanism_sweep.WORKLOAD_SHUFFLE)
+            specs = json.loads((output / 'matrix.json').read_text())
+            configs = (output / 'evaluation.ini').read_text()
+            self.assertEqual(len(specs), 10)
+            self.assertIn('**.schedulerMode = "defaultCwnd"', configs)
+            for trial, start, stop, comparison in mechanism_sweep.SHUFFLE_WINDOWS:
+                cases = [case for case in specs if case['trial'] == trial]
+                self.assertEqual({case['duration'] for case in cases}, {stop})
+                self.assertEqual({tuple(case['mechanism_comparison_s']) for case in cases}, {comparison})
+                self.assertEqual({case['arrivals'] for case in cases}, {f'arrivals/V20_Run{trial}.csv'})
+                self.assertEqual([(case.get('delta_shuffle_fraction'), case.get('delta_shuffle_threshold'))
+                                  for case in cases], [(0.1, 0.75), (0., 0.75), (0.05, 0.75), (0.1, 0.9), (None, None)])
+                for case in cases:
+                    section = configs.split(f'[Config {case["config"]}]\n', 1)[1].split('[Config ', 1)[0]
+                    self.assertIn(f'sim-time-limit = {stop}s', section)
+                    self.assertIn(f'*.diagnosticRecorder.captureStart = {start}s', section)
+                    self.assertIn(f'*.diagnosticRecorder.omega = {str(case["controller"] == "Omega").lower()}', section)
+                    if case['controller'] == 'Omega':
+                        self.assertIn('**.tcp.omegaBoostThreshold = 0.95', section)
+                        self.assertIn(f'deltaShuffleFraction = {case["delta_shuffle_fraction"]:g}', section)
+                        self.assertIn(f'deltaShuffleThreshold = {case["delta_shuffle_threshold"]:g}', section)
+                arrivals = mechanism_sweep.downloads_by_id(output, cases[0])
+                self.assertGreater(max(info[1] for info in arrivals.values()), stop)
+                self.assertIn('285s', {at.get('t') for at in ElementTree.parse(output / cases[0]['scenario']).findall('at')})
+                focus = mechanism_sweep.focus_downloads(cases[0], arrivals)
+                self.assertEqual(set(focus), {'7834'} if trial == 1 else {'3265', '3280', '3396'})
+                for kind in ('arrivals', 'scenario'):
+                    relative = cases[0][kind]
+                    self.assertEqual((source / relative).read_bytes(), (output / relative).read_bytes())
+                    self.assertEqual((source / relative).read_bytes(), (copied / relative).read_bytes())
+
     def test_bypass_summary_matches_the_same_download_and_comparison_bin(self):
         with TemporaryDirectory() as directory:
             output = Path(directory)

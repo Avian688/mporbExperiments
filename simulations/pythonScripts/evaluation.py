@@ -254,7 +254,7 @@ def config_lines(spec, controller, *, workload=False):
             network = 'EvaluationWorkloadHandshake'
             start, end = capture
             lines += [f'*.diagnosticRecorder.outputDirectory = "trace/{name}"',
-                      '*.diagnosticRecorder.omega = true', '*.diagnosticRecorder.recordHandshake = false',
+                      f'*.diagnosticRecorder.omega = {str(omega).lower()}', '*.diagnosticRecorder.recordHandshake = false',
                       '*.diagnosticRecorder.recordAllPairs = true',
                       f'*.diagnosticRecorder.captureStart = {start:g}s', f'*.diagnosticRecorder.captureEnd = {end:g}s']
             if omega and not window_updates:
