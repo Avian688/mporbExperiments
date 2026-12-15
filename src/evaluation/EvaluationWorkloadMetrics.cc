@@ -37,7 +37,11 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
     std::vector<Bins> pairBytes, linkBytes;
     std::vector<std::vector<Bins>> rankBytes;
     simtime_t duration;
+    simtime_t arrivalCutoff;
     size_t seconds = 0;
+    size_t outstanding = 0;
+    cMessage *drainTimer = nullptr;
+    bool arrivalsClosed = false;
     int portBase = 0, portStride = 0;
     simsignal_t payloadSignal;
     EvaluationWorkloadDiagnostics *diagnostics = nullptr;
@@ -56,9 +60,14 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
         }
         if (stage != inet::INITSTAGE_LOCAL)
             return;
-        duration = SimTime::parse(getEnvir()->getConfig()->getConfigValue("sim-time-limit"));
-        const auto wholeSeconds = duration.inUnit(SIMTIME_S);
-        seconds = wholeSeconds + (duration > SimTime(wholeSeconds, SIMTIME_S));
+        arrivalCutoff = par("arrivalCutoff");
+        duration = arrivalCutoff >= SIMTIME_ZERO ? arrivalCutoff :
+                SimTime::parse(getEnvir()->getConfig()->getConfigValue("sim-time-limit"));
+        seconds = binCount(duration);
+        if (arrivalCutoff >= SIMTIME_ZERO) {
+            drainTimer = new cMessage("workload-drain");
+            scheduleAt(arrivalCutoff, drainTimer);
+        }
         portBase = par("portBase");
         portStride = par("portStride");
         auto *network = getParentModule();
@@ -76,11 +85,54 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
         }
     }
 
+    static size_t binCount(simtime_t end)
+    {
+        const auto wholeSeconds = end.inUnit(SIMTIME_S);
+        return wholeSeconds + (end > SimTime(wholeSeconds, SIMTIME_S));
+    }
+
+    void resizeBins(size_t count)
+    {
+        for (auto& bins : pairBytes)
+            bins.resize(count);
+        for (auto& bins : linkBytes)
+            bins.resize(count);
+        for (auto& pair : rankBytes)
+            for (auto& bins : pair)
+                bins.resize(count);
+        seconds = count;
+    }
+
+    bool recordBin(size_t bin)
+    {
+        if (bin >= seconds && drainTimer)
+            resizeBins(bin + 1);
+        return bin < seconds;
+    }
+
+    void endWhenDrained()
+    {
+        // End just after the last byte arrives so its bin has positive width.
+        if (arrivalsClosed && outstanding == 0 && !drainTimer->isScheduled())
+            scheduleAt(simTime() + SimTime::fromRaw(1), drainTimer);
+    }
+
+    void handleMessage(cMessage *) override
+    {
+        if (arrivalsClosed)
+            endSimulation();
+        arrivalsClosed = true;
+        endWhenDrained();
+    }
+
     void registerFlow(int id, int64_t bytes, simtime_t arrival, int sender, int receiver, int port, int stride) override
     {
+        if (drainTimer && arrival >= arrivalCutoff)
+            throw cRuntimeError("Workload transfer %d arrives at or after the arrival cutoff", id);
         if (sender != receiver || receiver < 0 || receiver >= static_cast<int>(pairBytes.size()) ||
                 !flows.emplace(id, Flow{receiver, bytes, arrival}).second)
             throw cRuntimeError("Invalid or repeated evaluation workload transfer %d", id);
+        ++outstanding;
         if (diagnostics)
             diagnostics->registerFlow(id, receiver, arrival, port, stride);
     }
@@ -91,10 +143,15 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
     {
         auto& flow = flows.at(id);
         flow.delivered += bytes;
-        if (flow.delivered == flow.offered)
+        if (flow.delivered == flow.offered) {
             flow.completion = simTime();
+            if (flow.failure < SIMTIME_ZERO) {
+                --outstanding;
+                endWhenDrained();
+            }
+        }
         const auto bin = simTime().inUnit(SIMTIME_S);
-        if (bin < seconds) {
+        if (recordBin(bin)) {
             pairBytes[flow.pair][bin] += bytes;
             auto& delivered = flow.deliveredBySecond;
             if (delivered.empty() || delivered.back().first != bin)
@@ -108,8 +165,13 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
     void socketFailed(int id) override
     {
         auto& flow = flows.at(id);
-        if (flow.failure < SIMTIME_ZERO)
+        if (flow.failure < SIMTIME_ZERO) {
             flow.failure = simTime();
+            if (flow.completion < SIMTIME_ZERO) {
+                --outstanding;
+                endWhenDrained();
+            }
+        }
     }
 
     using cListener::receiveSignal;
@@ -117,7 +179,7 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
     void receiveSignal(cComponent *source, simsignal_t signal, cObject *value, cObject *) override
     {
         const auto bin = simTime().inUnit(SIMTIME_S);
-        if (signal == inet::packetSentToLowerSignal && bin < seconds) {
+        if (signal == inet::packetSentToLowerSignal && recordBin(bin)) {
             const auto *router = source->getParentModule()->getParentModule();
             linkBytes[router->getIndex()][bin] += check_and_cast<const inet::Packet *>(value)->getByteLength();
         }
@@ -126,7 +188,7 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
     void receiveSignal(cComponent *source, simsignal_t signal, intval_t bytes, cObject *) override
     {
         const auto bin = simTime().inUnit(SIMTIME_S);
-        if (signal != payloadSignal || bytes <= 0 || bin >= seconds)
+        if (signal != payloadSignal || bytes <= 0 || !recordBin(bin))
             return;
         const auto *subflow = dynamic_cast<const inet::tcp::SubflowConnection *>(source);
         if (!subflow || subflow->getLocalPort() < portBase)
@@ -191,6 +253,12 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
 
     void finish() override
     {
+        if (drainTimer) {
+            if (!arrivalsClosed || outstanding != 0)
+                throw cRuntimeError("Workload ended before draining %zu downloads", outstanding);
+            duration = simTime();
+            resizeBins(binCount(duration));
+        }
         std::ofstream flowOut(par("flowFile").stringValue()), binsOut(par("binFile").stringValue());
         flowOut << "flow_id,pair,offered_bytes,delivered_bytes,arrival_s,established_s,completion_s,failure_s\n";
         std::vector<int> ids;
@@ -232,6 +300,9 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
         if (!flowOut || !binsOut)
             throw cRuntimeError("Failed to write evaluation workload results");
     }
+
+  public:
+    ~EvaluationWorkloadMetrics() override { cancelAndDelete(drainTimer); }
 };
 
 Define_Module(EvaluationWorkloadMetrics);

@@ -141,6 +141,17 @@ uncoupled SaTCP. Experiment 4 includes handovers by default. Add
 inspect schedules or `--step plot` to replot the selected results.
 `--experiments`, `--protocols`, `--values` and `--trials` narrow the selection.
 
+For Experiments 1–6, `--duration` is the arrival cutoff. The simulation keeps
+running until the cutoff has passed and every scheduled download completes or
+reports a socket failure. The final configured topology remains in effect
+during the drain, after any scheduled handover has reconnected. FCT includes
+completions during the drain. Aggregate goodput, pair fairness and utilisation
+use the arrival window. The existing wall-clock timeout still applies.
+
+New runs and plots go under the `drain/` subdirectory of the workload results
+and plot directories. Rebuild `mporbExperiments` before running them. Use
+`--fixed-stop` for the original schedules and fixed simulation stop.
+
 The numbered layouts, rank assignments and route changes match the bulk
 suite. In Experiment 5, A's two subflows share a constrained access link.
 At that link, both MPOrb controllers and uncoupled OrbCC use a standard
@@ -150,12 +161,13 @@ their usual queues. In Experiment 6, Red downloads still active at 30 s may
 open the serial path. New Red downloads can use both ranks from 30 s onwards.
 
 Inputs and results go under
-`simulations/experiments/evaluationWorkload/poisson-uniform/web/`, with matching
+`simulations/experiments/evaluationWorkload/drain/poisson-uniform/web/`, with matching
 subdirectories in `simulations/logs` and `simulations/plots`. Each experiment,
 mode, duration and total offered rate has its own directory, for example
 `experiment2/handover/300s/85Mbps/`. Use `--workload downloads` to select
-the previous SpaceGEN Downloads distribution and its existing results
-directly under `poisson-uniform/`. The same selection applies to `--step plot`.
+the previous SpaceGEN Downloads distribution. Use `--fixed-stop` to access
+its original results directly under `poisson-uniform/`. The same selection
+applies to `--step plot`.
 
 ### Connection-level fairness
 
@@ -194,8 +206,10 @@ Here each arrival independently selects one configured endpoint pair uniformly
 and samples a SpaceGEN size. The next request does not wait for a completion.
 The arrival rate in requests/s is `100e6 × load / (8 × mean size in bytes)`.
 The default `--load 0.85` gives about 34.98 Web requests/s and **85 Mbps total**
-expected payload during the arrival window. Requests start after 2 s and
-stop before a drain period of up to 15 s. In `runs.csv`, `offered_mbps`
+expected payload during the arrival window. Use `--offered-mbps 170` to run at
+**170 Mbps total**, or about 69.96 Web requests/s. Use the same flag with
+`--step plot` to select those results. Requests start after 2 s and stop at
+the configured arrival cutoff in drain runs. In `runs.csv`, `offered_mbps`
 records the target and `realised_offered_mbps` counts all requested payload,
 including unfinished downloads, divided by the arrival window in seconds.
 

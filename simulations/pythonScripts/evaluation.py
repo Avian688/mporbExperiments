@@ -231,7 +231,8 @@ def config_lines(spec, controller, *, workload=False):
     layout = [] if pareto else [f'*.routed = {"true" if experiment in ("4", "5") else "false"}',
                                f'*.accessMbps = {json.dumps(spec["access_mbps"])}',
                                f'*.rankSlots = {max(map(len, paths))}']
-    lines = ['', f'[Config {name}]', 'seed-set = 1', f'sim-time-limit = {spec["duration"]:g}s',
+    duration_key = '*.workloadMetrics.arrivalCutoff' if workload and spec.get('drain_downloads') else 'sim-time-limit'
+    lines = ['', f'[Config {name}]', 'seed-set = 1', f'{duration_key} = {spec["duration"]:g}s',
              f'*.numConnections = {len(paths)}', f'*.bottlenecks = {len(spec["capacities"])}',
              *layout, f'*.paths = {json.dumps(paths)}', *([] if pareto else [f'*.rttMs = {json.dumps(rtts)}']),
              f'*.recorder.numConnections = {spec["foreground"]}',

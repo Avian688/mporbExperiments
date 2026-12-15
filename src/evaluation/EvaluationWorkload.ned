@@ -25,6 +25,7 @@ simple EvaluationWorkloadMetrics
         @class(mporbexperiments::EvaluationWorkloadMetrics);
         int portBase = default(1024);
         int portStride = default(6);
+        double arrivalCutoff @unit(s) = default(-1s);
         string flowFile;
         string binFile;
 }

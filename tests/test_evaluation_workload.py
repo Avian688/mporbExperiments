@@ -38,12 +38,16 @@ class WorkloadEvaluationTests(unittest.TestCase):
             workload.main()
             parallel.assert_not_called()
             libraries.assert_not_called()
-            manifests = list((Path(directory) / 'poisson-uniform/web').rglob('85Mbps/matrix.json'))
+            manifests = list((Path(directory) / 'drain/poisson-uniform/web').rglob('85Mbps/matrix.json'))
             self.assertEqual(len(manifests), 9)
             schedules = {}
             for manifest in manifests:
                 specs = json.loads(manifest.read_text())
                 self.assertEqual({s['profile'] for s in specs}, {'SpaceGEN web'})
+                self.assertTrue(all(s['drain_downloads'] and s['arrival_window_s'] == [2, 12] for s in specs))
+                ini = (manifest.parent / 'evaluation.ini').read_text()
+                self.assertIn('*.workloadMetrics.arrivalCutoff = 12s', ini)
+                self.assertNotIn('sim-time-limit', ini)
                 self.assertTrue(all(s['profile_origin'].endswith('/data/web/correlation.txt') for s in specs))
                 for value in {s['value'] for s in specs}:
                     cases = [s for s in specs if s['value'] == value]
@@ -70,7 +74,7 @@ class WorkloadEvaluationTests(unittest.TestCase):
                     options = [] if model == 'web' else ['--workload', model]
                     with patch.object(sys, 'argv', [*args, '--step', 'generate', *options]):
                         workload.main()
-                    case = root / folder / mode
+                    case = root / 'drain' / folder / mode
                     spec, = json.loads((case / 'matrix.json').read_text())
                     self.assertEqual(spec['profile'], f'SpaceGEN {model}')
                     with (case / spec['arrivals']).open() as stream:
@@ -79,7 +83,7 @@ class WorkloadEvaluationTests(unittest.TestCase):
                     self.assertEqual([int(row['bytes']) for row in rows], [size for _, _, size, _ in expected])
                     with patch.object(sys, 'argv', [*args, '--step', 'plot', '--workload', model]):
                         workload.main()
-                    plot.assert_called_once_with(case, Path(directory) / 'plots/evaluationWorkload' / folder / mode,
+                    plot.assert_called_once_with(case, Path(directory) / 'plots/evaluationWorkload/drain' / folder / mode,
                                                  [spec['config']], baseline_root=None)
                     plot.reset_mock()
 
@@ -462,7 +466,7 @@ class WorkloadEvaluationTests(unittest.TestCase):
             output = Path(directory) / 'shuffle'
             mechanism_sweep.prepare(output, suite=mechanism_sweep.WORKLOAD_SHUFFLE)
             argv = ['runEvaluationWorkload.py', '--experiments', '1', '--variants', 'static', '--values', '20',
-                    '--trials', '2', '--protocols', 'Omega', 'OrbUncoupled', '--step', 'generate']
+                    '--trials', '2', '--protocols', 'Omega', 'OrbUncoupled', '--step', 'generate', '--fixed-stop']
             with patch.object(workload, 'ROOT', Path(directory)), patch.object(sys, 'argv', argv):
                 workload.main()
             source = Path(directory) / 'poisson-uniform/web/experiment1/static-handover/300s/85Mbps'
@@ -619,6 +623,27 @@ class WorkloadEvaluationTests(unittest.TestCase):
         self.assertAlmostEqual(stats['mean_second_connection_p90_p10'], 290 / 210)
         self.assertAlmostEqual(stats['connection_fairness_core_utilization_pct'], 1600 / 190)
         self.assertEqual(workload_plots.connection_metrics(spec, None, None, {}, None), {})
+
+    def test_drain_downloads_keep_completions_past_arrival_cutoff(self):
+        spec = evaluation.scenario('2', 1, 1, 3)
+        spec.update(config='Omega_V1_Run1', controller='Omega', arrivals='arrivals.csv',
+                    arrival_window_s=[2, 3], offered_mbps_by_pair=[20, 20, 20], drain_downloads=True)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            results = root / 'results'
+            results.mkdir()
+            (root / 'arrivals.csv').write_text('id,start_s,server,client,bytes,port_slot\n0,2.5,0,0,2000,0\n')
+            (results / 'Omega_V1_Run1.flows.csv').write_text(
+                'flow_id,pair,offered_bytes,delivered_bytes,arrival_s,established_s,completion_s,failure_s\n'
+                '0,0,2000,2000,2.5,2.6,3.5,-1\n')
+            (results / 'Omega_V1_Run1.csv').write_text(
+                'start_s,end_s,pair_0_app_bytes,pair_1_app_bytes,pair_2_app_bytes,link_1_wire_bytes\n'
+                '0,1,0,0,0,0\n1,2,0,0,0,0\n2,3,1000,0,0,1000\n3,3.500000000001,1000,0,0,1000\n')
+            summary, fct, _, _ = workload_plots.summarize(root, spec)
+            self.assertAlmostEqual(summary['simulation_end_s'], 3.5)
+            self.assertEqual(summary['completed'], 1)
+            self.assertEqual(fct[0]['median_ms'], 1000)
+            self.assertAlmostEqual(summary['goodput_mbps'], .008)
 
     def test_fairness_and_long_flow_goodput_from_saved_results(self):
         from matplotlib.axes import Axes

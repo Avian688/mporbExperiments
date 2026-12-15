@@ -39,7 +39,7 @@ def flow_metrics(root, spec, starts, ends):
                 if actual_bytes:
                     raise ValueError(f'{name}: delivery recorded for a download beyond the replay stop')
                 continue
-            end = complete if complete >= arrival else failure if failure >= arrival else spec['duration']
+            end = complete if complete >= arrival else failure if failure >= arrival else ends[-1]
             intervals[pair].append((arrival, end))
             size_and_fct.append((size, complete - arrival if complete >= arrival else np.nan, pair))
             delivered += actual_bytes
@@ -115,7 +115,9 @@ def summarize(root, spec, *, table_trials=None):
     fields = dict(zip(columns, data.T, strict=True))
     starts, ends = fields['start_s'], fields['end_s']
     widths = ends - starts
-    if (not len(starts) or starts[0] != 0 or not np.isclose(ends[-1], spec['duration']) or
+    ended_on_time = len(ends) and (ends[-1] >= spec['duration'] if spec.get('drain_downloads')
+                                  else np.isclose(ends[-1], spec['duration']))
+    if (not ended_on_time or starts[0] != 0 or
             not np.allclose(ends[:-1], starts[1:]) or np.any(widths <= 0)):
         raise ValueError(f'{name}: incomplete workload bins')
     apps = np.column_stack([fields[f'pair_{pair}_app_bytes'] for pair in range(spec['foreground'])])
@@ -143,6 +145,7 @@ def summarize(root, spec, *, table_trials=None):
     long_flows = flows[(flows[:, 0] > LONG_FLOW_MIN_BYTES) & completed & (flows[:, 1] > 0)]
     long_rates = long_flows[:, 0] * 8e-6 / long_flows[:, 1]
     summary = dict(config=name, value=spec['value'], trial=spec['trial'], controller=spec['controller'],
+                   simulation_end_s=ends[-1],
                    offered_mbps=spec.get('aggregate_offered_mbps', sum(spec['offered_mbps_by_pair'])),
                    realised_offered_mbps=flows[:, 0].sum() * 8e-6 / (min(arrival_end, spec['duration']) - arrival_start),
                    goodput_mbps=apps[measuring].sum() * 8e-6 / measured_seconds,
@@ -179,7 +182,10 @@ def summarize(root, spec, *, table_trials=None):
         red_added = sum(fields[f'pair_{pair}_rank_2_rx_bytes'] for pair in range(blue, spec['foreground']))
         traces = {'blue_goodput': apps[:, :blue].sum(axis=1), 'red_goodput': apps[:, blue:].sum(axis=1),
                   'red_added_path': red_added}
-    return summary, fct, np.r_[starts, ends[-1]], {key: values * 8e-6 / widths for key, values in traces.items()}
+    # The comparative Experiment 6 time series use a common horizon across trials.
+    plotted = ends <= spec['duration'] if spec.get('drain_downloads') else np.ones(len(ends), dtype=bool)
+    edges = np.r_[starts[plotted], ends[plotted][-1]]
+    return summary, fct, edges, {key: values[plotted] * 8e-6 / widths[plotted] for key, values in traces.items()}
 
 
 def sweep_plot(plt, output, rows, metric, xlabel, ylabel, *, show_trial_spread=False):

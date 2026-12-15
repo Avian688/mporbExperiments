@@ -185,10 +185,14 @@ def main():
     parser.add_argument('--values', nargs='+', type=int)
     parser.add_argument('--trials', type=int, default=evaluation.TRIALS)
     parser.add_argument('--cores', type=int, default=1)
-    parser.add_argument('--duration', type=float, default=evaluation.DURATION)
+    parser.add_argument('--duration', type=float, default=evaluation.DURATION,
+                        help='Arrival cutoff in simulated seconds (default 300)')
     parser.add_argument('--timeout', type=float, default=7200, help='Wall-clock timeout per run, in seconds')
-    parser.add_argument('--load', type=float, default=DEFAULT_LOAD,
-                        help='Aggregate load relative to 100 Mbps (default 0.85 = 85 Mbps total)')
+    load = parser.add_mutually_exclusive_group()
+    load.add_argument('--load', type=float, default=DEFAULT_LOAD,
+                      help='Aggregate load relative to 100 Mbps (default 0.85 = 85 Mbps total)')
+    load.add_argument('--offered-mbps', type=float,
+                      help='Aggregate offered payload in Mbps (e.g. 170)')
     parser.add_argument('--arrival-model', choices=('poisson', 'lognormal'),
                         help='Uniform Poisson arrivals (default) or historical capacity-weighted lognormal traffic')
     parser.add_argument('--arrival-sigma', type=float, help='Lognormal gap shape. Selects the historical model.')
@@ -197,6 +201,7 @@ def main():
     parser.add_argument('--spacegen-dir', type=Path, help='Read the selected model from a SpaceGEN checkout')
     parser.add_argument('--step', choices=('all', 'generate', 'simulate', 'plot'), default='all')
     parser.add_argument('--legacy-results', action='store_true', help='Plot results saved before the Omega defaults changed')
+    parser.add_argument('--fixed-stop', action='store_true', help='Use the original fixed-stop arrival schedule and results')
     parser.add_argument('--stall-diagnostics', type=Path, metavar='DIR',
                         help='Save simulator log and stall evidence in DIR on internal storage')
     parser.add_argument('--stall-after', type=float, default=30,
@@ -204,6 +209,10 @@ def main():
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--rerun', action='store_true')
     args = parser.parse_args()
+    if args.offered_mbps is not None:
+        if not math.isfinite(args.offered_mbps) or args.offered_mbps <= 0:
+            parser.error('--offered-mbps must be finite and greater than 0')
+        args.load = args.offered_mbps / REFERENCE_MBPS
     if args.legacy_results and args.step != 'plot':
         parser.error('--legacy-results requires --step plot')
     if args.arrival_model == 'poisson' and (args.arrival_sigma is not None or args.legacy_results):
@@ -259,16 +268,23 @@ def main():
             if workload != 'downloads':
                 base /= workload
             root = base / mode / f'{REFERENCE_MBPS * args.load:g}Mbps'
+        drain_root = ROOT / 'drain' / root.relative_to(ROOT)
+        if not (args.legacy_results or args.fixed_stop) and (args.step != 'plot' or drain_root.exists()):
+            root = drain_root
         print(f'Experiment {experiment}: {len(specs)} runs, {root}', flush=True)
         if args.dry_run:
             for spec in specs:
                 print(spec['config'])
             continue
         if args.step != 'plot':
+            start, end = arrival_window(args.duration)
+            drain = root == drain_root
             for spec in specs:
                 spec.update(arrivals=f'arrivals/V{spec["value"]}_Run{spec["trial"]}.csv',
                             profile=f'SpaceGEN {workload}', profile_origin=profile_origin, profile_sha256=profile_hash,
-                            arrival_window_s=list(arrival_window(args.duration)), load=args.load)
+                            arrival_window_s=[start, args.duration if drain else end], load=args.load)
+                if drain:
+                    spec['drain_downloads'] = True
                 if historical:
                     spec.update(arrival_sigma=args.arrival_sigma, offered_mbps_by_pair=legacy_offered_rates(spec, args.load))
                 else:
@@ -284,7 +300,7 @@ def main():
             from plotEvaluationWorkload import plot
             plots = SIM_DIR / 'plots' / ROOT.name
             baseline_root = None
-            if historical and experiment in ('1', '2'):
+            if historical and experiment in ('1', '2') and root != drain_root:
                 if args.legacy_results:
                     plots /= 'oldResults'
                 else:
