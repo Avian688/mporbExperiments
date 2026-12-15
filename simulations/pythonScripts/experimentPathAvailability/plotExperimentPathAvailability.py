@@ -278,26 +278,21 @@ def plot_regions(plt, output, ranks, availability, rtt):
         plt.close(fig)
 
     if selected:
-        fig, (absolute, extra) = plt.subplots(1, 2, figsize=(10.5, 4.5), layout='constrained')
+        fig, ax = plt.subplots(figsize=(8.5, 4.5), layout='constrained')
         for group in selected:
             rows = [row for row in rtt if row['group'] == group]
-            style = {**styles[group], 'linestyle': '-'}
-            absolute.plot(ranks, [row['median_rank_rtt_ms'] for row in rows], **style)
-            absolute.plot(ranks, [row['median_shortest_rtt_ms'] for row in rows],
-                          color=style['color'], linestyle='--', linewidth=1.1)
-            median = np.array([row['median_overhead_ms'] for row in rows])
-            sd = np.sqrt([row['overhead_variance_ms2'] for row in rows])
-            extra.fill_between(ranks, np.maximum(0, median - sd), median + sd,
-                               color=style['color'], alpha=.14, linewidth=0)
-            extra.plot(ranks, median, **style)
-        absolute.set(ylabel='Median propagation RTT (ms)')
-        extra.set(ylabel='Median extra propagation RTT (ms)', ylim=(0, None))
-        for axis in (absolute, extra):
-            axis.set_xlabel(r'Required paths ($K$)')
-            format_axis(axis)
-        handles, labels = extra.get_legend_handles_labels()
-        fig.legend(handles, labels, loc='outside upper center', ncols=3, fontsize='small', frameon=False,
-                   title='Dashed lines show shortest-path RTT. Shading shows ±1 standard deviation.')
+            last = rows[-1]
+            spread = (f"+{last['median_overhead_ms']:.1f} ± {np.sqrt(last['overhead_variance_ms2']):.1f} ms"
+                      if last['samples'] else 'unavailable')
+            style = {**styles[group], 'linestyle': '-', 'label': f'{group} ({spread})'}
+            ax.plot(ranks, [row['median_shortest_rtt_ms'] for row in rows],
+                    color=style['color'], linestyle='--', linewidth=1, alpha=.6)
+            ax.plot(ranks, [row['median_rank_rtt_ms'] for row in rows], **style)
+        ax.set(xlabel=r'Required paths ($K$)', ylabel='Median propagation RTT (ms)')
+        format_axis(ax)
+        ax.legend(loc='lower center', bbox_to_anchor=(.5, 1), ncols=2, fontsize='small', frameon=False,
+                  title=f'Dashed lines show matched shortest-path RTT\n'
+                        f'Legend shows extra RTT at K={ranks[-1]} (median ± SD)')
         fig.savefig(output / 'regional_rtt_overhead.pdf')
         plt.close(fig)
 
