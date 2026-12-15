@@ -31,6 +31,7 @@ def load_samples(root, study):
     counts = np.zeros((duration, pairs), dtype=np.uint8)
     states = np.zeros_like(counts)
     overhead = np.full((duration, pairs, k), np.nan, dtype=np.float32)
+    shortest_rtts = np.full((duration, pairs), np.nan)
     sample_times = np.empty(duration)
     expected = ['time_s', 'pair_id', 'state', 'path_count', 'shortest_rtt_ms',
                 *(f'rank{rank}_rtt_ms' for rank in range(1, k + 1))]
@@ -64,12 +65,13 @@ def load_samples(root, study):
                         any(first > second for first, second in zip(ranked, ranked[1:]))):
                     raise ValueError(f'Invalid RTTs at second {second}, pair {pair_id}')
                 overhead[second, pair_id, :count] = np.maximum(0, np.asarray(ranked) - shortest)
+                shortest_rtts[second, pair_id] = shortest
             elif row[4]:
                 raise ValueError(f'Unexpected RTT at second {second}, pair {pair_id}')
             rows += 1
         if rows != duration * pairs:
             raise ValueError(f'Incomplete run. Expected {duration * pairs:,} path samples, read {rows:,}')
-    return counts, states, overhead, sample_times
+    return counts, states, overhead, shortest_rtts, sample_times
 
 
 def terminal_outages(root, duration, site_count):
@@ -164,7 +166,7 @@ def study_summary(root, output):
         raise ValueError('Pair list does not match the path samples')
     duration = study['duration_s']
     ranks = np.arange(1, study['k'] + 1)
-    counts, states, overhead, sample_times = load_samples(root, study)
+    counts, states, overhead, shortest_rtts, sample_times = load_samples(root, study)
     outages = terminal_outages(root, duration, study['site_count'])
     sources, destinations = (np.array([int(row[key]) for row in pairs]) for key in ('source', 'destination'))
     connected = np.column_stack([connected_seconds(duration, outages[first], outages[second])
@@ -219,13 +221,18 @@ def study_summary(root, output):
         if not mask.any():
             continue
         rows = regional_rtt if label in regions else rtt_rows
+        group_shortest = shortest_rtts[:, mask] if label in regions else None
         for rank in ranks:
             values = overhead[:, mask, rank - 1]
-            values = values[np.isfinite(values)]
+            available = np.isfinite(values)
+            values = values[available]
             median, p95 = np.percentile(values, [50, 95]) if values.size else (np.nan, np.nan)
             row = dict(group=label, rank=rank, samples=values.size,
                        median_overhead_ms=median, p95_overhead_ms=p95)
-            if label in regions:
+            if group_shortest is not None:
+                shortest = group_shortest[available]
+                row['median_shortest_rtt_ms'] = np.median(shortest) if shortest.size else np.nan
+                row['median_rank_rtt_ms'] = np.median(shortest + values) if shortest.size else np.nan
                 row['overhead_variance_ms2'] = values.var(dtype=np.float64) if values.size else np.nan
             rows.append(row)
     write_csv(output / 'rank_rtt.csv', rtt_rows)
@@ -248,14 +255,10 @@ def plot_regions(plt, output, ranks, availability, rtt):
         for index, group in enumerate([*selected, *(group for group in groups if group not in selected)])
     }
 
-    def save(figure, axis, name, legend_title=None):
+    def format_axis(axis):
         axis.set(xticks=ranks, xlim=(.65, ranks[-1] + .35))
         axis.grid(axis='y', alpha=.24)
         axis.spines[['top', 'right']].set_visible(False)
-        axis.legend(loc='lower center', bbox_to_anchor=(.5, 1), ncols=2, fontsize='small',
-                    frameon=False, title=legend_title)
-        figure.savefig(output / f'{name}.pdf')
-        plt.close(figure)
 
     for plotted, filename in ((groups, 'regional_path_availability'),
                               (selected, 'regional_path_availability_selected')):
@@ -269,19 +272,34 @@ def plot_regions(plt, output, ranks, availability, rtt):
             errors = [np.minimum(mean, sd), np.minimum(100 - mean, sd)]
             ax.errorbar(ranks + shift, mean, yerr=errors, elinewidth=.7, capsize=2, **styles[group])
         ax.set(xlabel=r'Required paths ($K$)', ylabel='K path availability (%)', ylim=(-2, 102))
-        save(fig, ax, filename)
+        format_axis(ax)
+        ax.legend(loc='lower center', bbox_to_anchor=(.5, 1), ncols=2, fontsize='small', frameon=False)
+        fig.savefig(output / f'{filename}.pdf')
+        plt.close(fig)
 
     if selected:
-        fig, ax = plt.subplots(figsize=(7.5, 4.5), layout='constrained')
+        fig, (absolute, extra) = plt.subplots(1, 2, figsize=(10.5, 4.5), layout='constrained')
         for group in selected:
             rows = [row for row in rtt if row['group'] == group]
+            style = {**styles[group], 'linestyle': '-'}
+            absolute.plot(ranks, [row['median_rank_rtt_ms'] for row in rows], **style)
+            absolute.plot(ranks, [row['median_shortest_rtt_ms'] for row in rows],
+                          color=style['color'], linestyle='--', linewidth=1.1)
             median = np.array([row['median_overhead_ms'] for row in rows])
             sd = np.sqrt([row['overhead_variance_ms2'] for row in rows])
-            ax.fill_between(ranks, np.maximum(0, median - sd), median + sd,
-                            color=styles[group]['color'], alpha=.14, linewidth=0)
-            ax.plot(ranks, median, **styles[group])
-        ax.set(xlabel='Edge-disjoint path rank', ylabel='Median extra propagation RTT (ms)', ylim=(0, None))
-        save(fig, ax, 'regional_rtt_overhead', legend_title='Shading shows ±1 standard deviation')
+            extra.fill_between(ranks, np.maximum(0, median - sd), median + sd,
+                               color=style['color'], alpha=.14, linewidth=0)
+            extra.plot(ranks, median, **style)
+        absolute.set(ylabel='Median propagation RTT (ms)')
+        extra.set(ylabel='Median extra propagation RTT (ms)', ylim=(0, None))
+        for axis in (absolute, extra):
+            axis.set_xlabel(r'Required paths ($K$)')
+            format_axis(axis)
+        handles, labels = extra.get_legend_handles_labels()
+        fig.legend(handles, labels, loc='outside upper center', ncols=3, fontsize='small', frameon=False,
+                   title='Dashed lines show shortest-path RTT. Shading shows ±1 standard deviation.')
+        fig.savefig(output / 'regional_rtt_overhead.pdf')
+        plt.close(fig)
 
 
 def plot(root, output):

@@ -71,10 +71,12 @@ clipped to 0–100%. The legend gives each group's pair count.
 `regional_path_availability_selected.pdf` keeps the three within-region
 groups for the Americas, Europe and Asia–Pacific, plus Americas–Europe and
 Asia–Pacific–Europe.
-`regional_rtt_overhead.pdf` shows median extra propagation RTT relative to the
-shortest route for the same five groups, using original observations in which
-each rank exists. Shading shows one standard deviation either side of the
-median, with the lower bound clipped at zero.
+`regional_rtt_overhead.pdf` shows the same five groups in two panels. The
+first compares the median propagation RTT of the Kth path with the median
+shortest-path RTT on the same pair-seconds. The second shows the median of
+the per-sample extra RTT. Both use original observations in which the Kth
+path exists. Shading shows one standard deviation either side of the median
+extra RTT, with the lower bound clipped at zero.
 `regional_availability.csv` and `regional_rank_rtt.csv` contain the underlying
 summaries for all groups, including RTT overhead variance in ms².
 
