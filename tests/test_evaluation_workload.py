@@ -11,6 +11,8 @@ import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'simulations' / 'pythonScripts'))
 
 import evaluation
@@ -595,6 +597,28 @@ class WorkloadEvaluationTests(unittest.TestCase):
             for text in ('Alpha removed 200', 'Omega restored 60', 'rank 1 lost 125',
                          'removed 100 bytes of growth in 1', '1 commits clipped', 'boost added 30 bytes'):
                 self.assertIn(text, report)
+
+    def test_connection_metrics_keep_zero_rates_and_exclude_partial_seconds(self):
+        # [300,200], [1,0,...,0], two stalled downloads, a singleton, a partial bin.
+        fields = dict(competing_downloads=np.array([2, 10, 2, 1, 2]),
+                      connection_bytes=np.array([500, 1, 0, 50, 2]),
+                      connection_bytes_squared=np.array([130000, 1, 0, 2500, 2]),
+                      connection_p10_bytes=np.array([210, 0, 0, 50, 1]),
+                      connection_p90_bytes=np.array([290, .1, 0, 50, 1]))
+        spec = dict(capacities=[100], events=[dict(down=1, up=1.1)])
+        stats = workload_plots.connection_metrics(spec, np.arange(5), np.array([1, 2, 3, 4, 4.5]),
+                                                 fields, np.full((5, 1), 1_000_000))
+        self.assertEqual(stats['connection_competition_seconds'], 3)
+        self.assertEqual(stats['connection_fairness_seconds'], 2)
+        self.assertEqual(stats['connection_all_zero_seconds'], 1)
+        self.assertEqual(stats['connection_p90_p10_finite_seconds'], 1)
+        self.assertEqual(stats['connection_p90_p10_infinite_seconds'], 1)
+        self.assertAlmostEqual(stats['mean_second_connection_jain'], (500**2 / (2 * 130000) + .1) / 2)
+        self.assertAlmostEqual(stats['mean_second_connection_r_fair'], (.1 + .3) / 2)
+        self.assertAlmostEqual(stats['mean_second_connection_p10_mbps'], 210 * 8e-6 / 3)
+        self.assertAlmostEqual(stats['mean_second_connection_p90_p10'], 290 / 210)
+        self.assertAlmostEqual(stats['connection_fairness_core_utilization_pct'], 1600 / 190)
+        self.assertEqual(workload_plots.connection_metrics(spec, None, None, {}, None), {})
 
     def test_fairness_and_long_flow_goodput_from_saved_results(self):
         from matplotlib.axes import Axes

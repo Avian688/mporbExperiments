@@ -141,6 +141,28 @@ mode, duration and total offered rate has its own directory, for example
 the previous SpaceGEN Downloads distribution and its existing results
 directly under `poisson-uniform/`. The same selection applies to `--step plot`.
 
+### Connection-level fairness
+
+The workload recorder includes a download in a full one-second bin if it has
+established and queued its object by the start and remains outstanding throughout
+the bin. This uses outstanding application demand as the measure of backlog.
+Downloads that deliver zero bytes during the bin still count. The recorder adds
+counts, byte sums, sums of squared bytes and P10/P90 bytes to the existing bins
+CSV, with no per-download vectors.
+
+`--step plot` reports mean per-second Jain and Astraea R-fair over seconds with
+at least two eligible downloads and some delivered bytes. R-fair is the
+population standard deviation divided by the sum of rates. The plots show
+`1 − R-fair`. P10 is the mean of the per-second P10 rates across competition
+seconds, including zero rates. The P90/P10 plot averages finite per-second
+ratios. `runs.csv` also counts infinite ratios and all-zero seconds separately.
+The utilisation scatter plots use forward core capacity during the same
+seconds as fairness, adjusted for handovers. Each point represents one run.
+Pair-level fairness remains available alongside these figures.
+
+Rebuild `mporbExperiments` before recording the new columns. Earlier results
+can still be replotted for pair-level fairness.
+
 Object sizes come from the [SpaceGEN](https://github.com/ConnectedSystemsLab/SpaceGEN)
 models released with [StarCDN (SIGCOMM 2025)](https://doi.org/10.1145/3718958.3754345).
 The bundled 84-point Web distribution comes from `data/web/correlation.txt`

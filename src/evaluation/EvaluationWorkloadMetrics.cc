@@ -4,7 +4,10 @@
 
 #include <algorithm>
 #include <fstream>
+#include <iomanip>
+#include <limits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "inet/common/InitStages.h"
@@ -26,6 +29,7 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
         simtime_t established = -1;
         simtime_t completion = -1;
         simtime_t failure = -1;
+        std::vector<std::pair<size_t, uint64_t>> deliveredBySecond;
     };
 
     using Bins = std::vector<uint64_t>;
@@ -90,8 +94,13 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
         if (flow.delivered == flow.offered)
             flow.completion = simTime();
         const auto bin = simTime().inUnit(SIMTIME_S);
-        if (bin < seconds)
+        if (bin < seconds) {
             pairBytes[flow.pair][bin] += bytes;
+            auto& delivered = flow.deliveredBySecond;
+            if (delivered.empty() || delivered.back().first != bin)
+                delivered.emplace_back(bin, 0);
+            delivered.back().second += bytes;
+        }
         if (diagnostics)
             diagnostics->receiveBytes(id, bytes);
     }
@@ -128,6 +137,58 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
             rankBytes[pair][rank - 1][bin] += bytes;
     }
 
+    std::vector<Bins> competingDownloads() const
+    {
+        // The app queues the whole object at establishment. Keep zero-byte seconds
+        // for established downloads with payload still outstanding at the end.
+        std::vector<Bins> delivered(seconds);
+        for (const auto& entry : flows) {
+            const auto& flow = entry.second;
+            if (flow.established < SIMTIME_ZERO)
+                continue;
+            auto end = duration;
+            if (flow.completion >= SIMTIME_ZERO)
+                end = std::min(end, flow.completion);
+            if (flow.failure >= SIMTIME_ZERO)
+                end = std::min(end, flow.failure);
+            auto start = flow.established.inUnit(SIMTIME_S);
+            if (SimTime(start, SIMTIME_S) < flow.established)
+                ++start;
+            auto sample = flow.deliveredBySecond.begin();
+            for (size_t bin = start; bin < static_cast<size_t>(end.inUnit(SIMTIME_S)); ++bin) {
+                while (sample != flow.deliveredBySecond.end() && sample->first < bin)
+                    ++sample;
+                delivered[bin].push_back(sample != flow.deliveredBySecond.end() && sample->first == bin
+                        ? sample->second : 0);
+            }
+        }
+        return delivered;
+    }
+
+    static void writeConnectionBin(std::ostream& out, Bins& delivered)
+    {
+        long double total = 0, squares = 0;
+        size_t zero = 0;
+        for (long double bytes : delivered) {
+            total += bytes;
+            squares += bytes * bytes;
+            zero += bytes == 0;
+        }
+        out << ',' << delivered.size() << ',' << zero << ',' << total << ',' << squares;
+        if (delivered.empty()) {
+            out << ",0,0";
+            return;
+        }
+        std::sort(delivered.begin(), delivered.end());
+        auto quantile = [&](long double q) {
+            const long double index = q * (delivered.size() - 1);
+            const auto lower = static_cast<size_t>(index);
+            const auto upper = std::min(lower + 1, delivered.size() - 1);
+            return delivered[lower] + (index - lower) * (delivered[upper] - delivered[lower]);
+        };
+        out << ',' << quantile(0.10L) << ',' << quantile(0.90L);
+    }
+
     void finish() override
     {
         std::ofstream flowOut(par("flowFile").stringValue()), binsOut(par("binFile").stringValue());
@@ -150,7 +211,10 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
         }
         for (size_t link = 0; link < linkBytes.size(); ++link)
             binsOut << ",link_" << link + 1 << "_wire_bytes";
-        binsOut << '\n';
+        binsOut << ",competing_downloads,zero_goodput_downloads,connection_bytes,connection_bytes_squared"
+                << ",connection_p10_bytes,connection_p90_bytes";
+        auto connectionBins = competingDownloads();
+        binsOut << '\n' << std::setprecision(std::numeric_limits<long double>::max_digits10);
         for (size_t bin = 0; bin < seconds; ++bin) {
             binsOut << bin << ',' << std::min(duration, SimTime(bin + 1, SIMTIME_S));
             for (size_t pair = 0; pair < pairBytes.size(); ++pair) {
@@ -160,6 +224,7 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
             }
             for (const auto& link : linkBytes)
                 binsOut << ',' << link[bin];
+            writeConnectionBin(binsOut, connectionBins[bin]);
             binsOut << '\n';
         }
         flowOut.close();

@@ -75,6 +75,37 @@ def sample_moments(values):
     return np.array([values.size, values.sum(), np.dot(values, values)])
 
 
+def connection_metrics(spec, starts, ends, fields, links):
+    if 'competing_downloads' not in fields:
+        return {}
+
+    counts = fields['competing_downloads']
+    total = fields['connection_bytes']
+    squares = fields['connection_bytes_squared']
+    p10, p90 = fields['connection_p10_bytes'], fields['connection_p90_bytes']
+    competing = (counts >= 2) & np.isclose(ends - starts, 1)
+    valid = competing & (total > 0)
+    n, sums, sum_sq = counts[valid], total[valid], squares[valid]
+    jain = sums**2 / (n * sum_sq)
+    variance = np.maximum(sum_sq / n - (sums / n)**2, 0)
+    r_fair = np.sqrt(variance) / sums
+    finite_ratio = competing & (p10 > 0)
+    available = sum(available_core_mbits(spec, start, end) for start, end in zip(starts[valid], ends[valid]))
+    return dict(
+        connection_competition_seconds=int(competing.sum()),
+        connection_fairness_seconds=int(valid.sum()),
+        connection_all_zero_seconds=int((competing & (total == 0)).sum()),
+        connection_p90_p10_finite_seconds=int(finite_ratio.sum()),
+        connection_p90_p10_infinite_seconds=int((competing & (p10 == 0) & (p90 > 0)).sum()),
+        mean_competing_downloads=finite_mean(counts[competing]),
+        mean_second_connection_jain=finite_mean(jain),
+        mean_second_connection_r_fair=finite_mean(r_fair),
+        mean_second_connection_p10_mbps=finite_mean(p10[competing] * 8e-6),
+        mean_second_connection_p90_p10=finite_mean(p90[finite_ratio] / p10[finite_ratio]),
+        connection_fairness_core_utilization_pct=100 * links[valid].sum() * 8e-6 / available if available else np.nan,
+    )
+
+
 def summarize(root, spec, *, table_trials=None):
     name = spec['config']
     with (root / 'results' / f'{name}.csv').open(newline='', encoding='utf-8') as stream:
@@ -121,6 +152,7 @@ def summarize(root, spec, *, table_trials=None):
                    long_flow_mean_goodput_mbps=finite_mean(long_rates),
                    fairness_bins=int((valid_fairness & measuring).sum()), flows=len(flows),
                    completed=int(completed.sum()))
+    summary.update(connection_metrics(spec, starts, ends, fields, links))
     fct = []
     fct_moments = []
     for lower, upper, band in SIZE_BANDS:
@@ -161,7 +193,7 @@ def sweep_plot(plt, output, rows, metric, xlabel, ylabel, *, show_trial_spread=F
         if not any(sample.size for sample in trials):
             continue
         averages = np.asarray([finite_mean(sample) for sample in trials])
-        if metric == 'mean_second_demand_r_fair':
+        if metric.endswith('_r_fair'):
             averages = 1 - averages
         name, colour = PROTOCOLS[controller][2:]
         ax.plot(values, averages, marker='o', color=colour, label=name)
@@ -292,6 +324,37 @@ def workload_tables(plt, output, table_trials, spec):
                 plt.close(fig)
 
 
+def connection_fairness_plots(plt, output, summaries, xlabel):
+    recorded = [row for row in summaries if 'connection_fairness_seconds' in row]
+    if not recorded:
+        return
+    for metric, ylabel in (
+        ('mean_second_connection_jain', "Jain's fairness (competing downloads)"),
+        ('mean_second_connection_r_fair', f'{R_FAIR_LABEL} (competing downloads)'),
+        ('mean_second_connection_p10_mbps', 'Mean per-second P10 goodput (Mb/s)'),
+        ('mean_second_connection_p90_p10', 'Mean finite per-second P90/P10'),
+    ):
+        points = [row for row in recorded if np.isfinite(row[metric])]
+        if not points:
+            continue
+        sweep_plot(plt, output / metric.removeprefix('mean_second_'), points, metric, xlabel, ylabel)
+        if not metric.endswith(('jain', 'r_fair')):
+            continue
+        fig, ax = plt.subplots(figsize=(6, 3), layout='constrained')
+        for controller in dict.fromkeys(row['controller'] for row in points):
+            trials = [row for row in points if row['controller'] == controller]
+            name, colour = PROTOCOLS[controller][2:]
+            scores = np.asarray([row[metric] for row in trials])
+            if metric.endswith('_r_fair'):
+                scores = 1 - scores
+            ax.scatter([row['connection_fairness_core_utilization_pct'] for row in trials],
+                       scores, color=colour, label=name, alpha=.75)
+        ax.set(xlabel='Forward core utilisation (%)', ylabel=ylabel)
+        ax.grid(alpha=.2)
+        top_legend(ax)
+        save_pdf(plt, fig, output / f'{metric.removeprefix("mean_second_")}_vs_utilization')
+
+
 def plot(root, output, configs, *, baseline_root=None):
     import matplotlib
     matplotlib.use('Agg')
@@ -323,6 +386,7 @@ def plot(root, output, configs, *, baseline_root=None):
                    "Jain's fairness (pairs with demand)")
         sweep_plot(plt, output / 'demand_fairness_r_fair', summaries, 'mean_second_demand_r_fair', xlabel,
                    f'{R_FAIR_LABEL} (pairs with demand)')
+        connection_fairness_plots(plt, output, summaries, xlabel)
         sweep_plot(plt, output / 'long_flow_goodput', summaries, 'long_flow_mean_goodput_mbps', xlabel,
                    'Mean long-flow goodput (Mbps)', show_trial_spread=True)
         for _, _, band in SIZE_BANDS:
