@@ -366,16 +366,16 @@ def connection_fairness_plots(plt, output, summaries, xlabel):
 
 
 def boost_comparisons(summaries, fcts):
-    """Same K and seed, signed treatment minus reference differences."""
+    """Same Link 1 capacity and seed, signed treatment minus reference differences."""
     runs = {(row['value'], row['trial'], row['controller']): row for row in summaries}
     short = {row['config']: row['p95_ms'] for row in fcts if row['size_band'] == SIZE_BANDS[0][2]}
     references = {'Delta': 'OrbUncoupled', 'Omega': 'Delta', 'OmegaStartup': 'Omega',
                   'OmegaSlope04': 'Omega', 'OmegaFlat90': 'Omega'}
-    for (k, trial, controller), row in runs.items():
-        baseline = runs.get((k, trial, references.get(controller)))
+    for (capacity, trial, controller), row in runs.items():
+        baseline = runs.get((capacity, trial, references.get(controller)))
         if baseline is None:
             continue
-        yield dict(value=k, trial=trial, reference=baseline['controller'], controller=controller,
+        yield dict(value=capacity, trial=trial, reference=baseline['controller'], controller=controller,
                    reference_completed=baseline['completed'], completed=row['completed'],
                    reference_failed=baseline['failed'], failed=row['failed'],
                    change_short_p95_ms=short[row['config']] - short[baseline['config']],

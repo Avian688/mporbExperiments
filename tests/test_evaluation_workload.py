@@ -30,23 +30,27 @@ from workloadStallDiagnostics import StallMonitor, start_diagnostics
 
 class WorkloadEvaluationTests(unittest.TestCase):
     def test_boost_ablation_matches_170_web_and_changes_only_boost_settings(self):
-        argv = ['runEvaluationWorkload.py', '--step', 'generate', '--values', '1', '--trials', '3']
+        argv = ['runEvaluationWorkload.py', '--step', 'generate', '--trials', '1']
         with TemporaryDirectory() as directory, patch.object(workload, 'ROOT', Path(directory)):
             with patch.object(sys, 'argv', argv + ['--boost-ablation']):
                 workload.main()
-            with patch.object(sys, 'argv', argv + ['--experiments', '2', '--offered-mbps', '170', '--protocols', 'Omega']):
+            with patch.object(sys, 'argv', argv + ['--experiments', '1', '--variants', 'static', '--values', '20', '60', '100', '--offered-mbps', '170', '--protocols', 'Omega']):
                 workload.main()
             base = Path(directory) / 'drain/poisson-uniform'
-            suffix = 'web/experiment2/handover/300s/170Mbps'
+            suffix = 'web/experiment1/static-handover/300s/170Mbps'
             root = base / 'boost-ablation' / suffix
             specs = json.loads((root / 'matrix.json').read_text())
             self.assertEqual(len(specs), 18)
-            cases = {s['controller']: s for s in specs if s['trial'] == 3}
-            self.assertEqual(set(cases), {'OrbUncoupled', 'Delta', 'Omega', 'OmegaStartup', 'OmegaSlope04', 'OmegaFlat90'})
-            for key in ('arrivals', 'scenario'):
-                relative, = {s[key] for s in cases.values()}
-                self.assertEqual((root / relative).read_bytes(), (base / suffix / relative).read_bytes())
-            self.assertEqual(len((root / cases['Delta']['arrivals']).read_text().splitlines()), 20801)
+            self.assertEqual({s['value'] for s in specs}, {20, 60, 100})
+            for capacity in (20, 60, 100):
+                cases = {s['controller']: s for s in specs if s['value'] == capacity}
+                self.assertEqual(set(cases), set(workload.BOOST_ABLATION))
+                for spec in cases.values():
+                    self.assertEqual(spec['capacities'], [capacity, 100, 100])
+                for key in ('arrivals', 'scenario'):
+                    relative, = {s[key] for s in cases.values()}
+                    self.assertEqual((root / relative).read_bytes(), (base / suffix / relative).read_bytes())
+            cases = {s['controller']: s for s in specs if s['value'] == 20}
             ini = (root / 'evaluation.ini').read_text()
             shared = None
             for controller, spec in cases.items():
@@ -71,7 +75,7 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 self.assertIn('omegaBoostSlope = ' + ('0.4' if controller == 'OmegaSlope04' else '0.2'), section)
                 self.assertIn('omegaBoostFlat = ' + ('true' if controller == 'OmegaFlat90' else 'false'), section)
 
-    def test_boost_comparisons_pair_by_k_and_trial(self):
+    def test_boost_comparisons_pair_by_capacity_and_trial(self):
         runs = [dict(value=1, trial=trial, controller=name, config=name, completed=10, failed=0,
                      goodput_mbps=rate, long_flow_mean_goodput_mbps=rate, mean_second_demand_jain=1, simulation_end_s=310)
                 for trial, name, rate in [(1, 'Delta', 70), (1, 'Omega', 80), (2, 'OmegaStartup', 90)]]

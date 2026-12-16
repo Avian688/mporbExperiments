@@ -34,6 +34,7 @@ DEFAULT_LOAD = .85
 REFERENCE_MBPS = 100
 POISSON_PROFILE = 'poisson-uniform'
 WORKLOAD_PROTOCOLS = (*evaluation.MAIN, 'OmegaStartup')
+BOOST_CAPACITIES = (20, 60, 100)
 BOOST_ABLATION = ('OrbUncoupled', 'Delta', 'Omega', 'OmegaStartup', 'OmegaSlope04', 'OmegaFlat90')
 DEFAULT_SIGMA = 1.
 PORT_BASE = 1024
@@ -179,7 +180,7 @@ def run_workload(job):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--boost-ablation', action='store_true',
-                        help='Compare six matched controllers in Experiment 2 at 170 Mbps with Web arrivals and drain')
+                        help='Compare six matched controllers in static Experiment 1 (20/60/100 Mbps) at 170 Mbps with Web arrivals and drain')
     parser.add_argument('--experiments', nargs='+', choices=EXPERIMENTS)
     parser.add_argument('--protocols', nargs='+', choices=tuple(evaluation.PROTOCOLS),
                         help='Poisson suite defaults to ' + ', '.join(WORKLOAD_PROTOCOLS))
@@ -217,11 +218,16 @@ def main():
             parser.error('--offered-mbps must be finite and greater than 0')
         args.load = args.offered_mbps / REFERENCE_MBPS
     if args.boost_ablation:
-        if ((args.experiments and args.experiments != ['2']) or args.variants or args.fixed_stop
+        if ((args.experiments and args.experiments != ['1']) or args.variants not in (None, ['static'])
+                or args.fixed_stop
                 or args.legacy_results or args.arrival_sigma is not None or args.arrival_model == 'lognormal'
                 or args.workload == 'downloads' or args.load not in (None, 170 / REFERENCE_MBPS)):
-            parser.error('--boost-ablation uses Experiment 2, 170 Mbps, Poisson Web and drain')
-        args.experiments = ('2',)
+            parser.error('--boost-ablation uses static Experiment 1, 170 Mbps, Poisson Web and drain')
+        if args.values and set(args.values) - set(BOOST_CAPACITIES):
+            parser.error('--boost-ablation accepts Link 1 capacities of 20, 60 or 100 Mbps')
+        args.experiments = ('1',)
+        args.variants = ('static',)
+        args.values = args.values or BOOST_CAPACITIES
         args.load = 170 / REFERENCE_MBPS
     args.experiments = args.experiments or EXPERIMENTS
     if args.load is None:
