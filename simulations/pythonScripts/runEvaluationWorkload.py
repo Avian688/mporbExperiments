@@ -34,6 +34,7 @@ DEFAULT_LOAD = .85
 REFERENCE_MBPS = 100
 POISSON_PROFILE = 'poisson-uniform'
 WORKLOAD_PROTOCOLS = (*evaluation.MAIN, 'OmegaStartup')
+BOOST_ABLATION = ('OrbUncoupled', 'Delta', 'Omega', 'OmegaStartup', 'OmegaSlope04', 'OmegaFlat90')
 DEFAULT_SIGMA = 1.
 PORT_BASE = 1024
 
@@ -177,7 +178,9 @@ def run_workload(job):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--experiments', nargs='+', choices=EXPERIMENTS, default=EXPERIMENTS)
+    parser.add_argument('--boost-ablation', action='store_true',
+                        help='Compare six matched controllers in Experiment 2 at 170 Mbps with Web arrivals and drain')
+    parser.add_argument('--experiments', nargs='+', choices=EXPERIMENTS)
     parser.add_argument('--protocols', nargs='+', choices=tuple(evaluation.PROTOCOLS),
                         help='Poisson suite defaults to ' + ', '.join(WORKLOAD_PROTOCOLS))
     parser.add_argument('--variants', nargs='+', choices=tuple(v for variants in evaluation.VARIANTS.values() for v in variants))
@@ -189,7 +192,7 @@ def main():
                         help='Arrival cutoff in simulated seconds (default 300)')
     parser.add_argument('--timeout', type=float, default=7200, help='Wall-clock timeout per run, in seconds')
     load = parser.add_mutually_exclusive_group()
-    load.add_argument('--load', type=float, default=DEFAULT_LOAD,
+    load.add_argument('--load', type=float,
                       help='Aggregate load relative to 100 Mbps (default 0.85 = 85 Mbps total)')
     load.add_argument('--offered-mbps', type=float,
                       help='Aggregate offered payload in Mbps (e.g. 170)')
@@ -213,6 +216,16 @@ def main():
         if not math.isfinite(args.offered_mbps) or args.offered_mbps <= 0:
             parser.error('--offered-mbps must be finite and greater than 0')
         args.load = args.offered_mbps / REFERENCE_MBPS
+    if args.boost_ablation:
+        if ((args.experiments and args.experiments != ['2']) or args.variants or args.fixed_stop
+                or args.legacy_results or args.arrival_sigma is not None or args.arrival_model == 'lognormal'
+                or args.workload == 'downloads' or args.load not in (None, 170 / REFERENCE_MBPS)):
+            parser.error('--boost-ablation uses Experiment 2, 170 Mbps, Poisson Web and drain')
+        args.experiments = ('2',)
+        args.load = 170 / REFERENCE_MBPS
+    args.experiments = args.experiments or EXPERIMENTS
+    if args.load is None:
+        args.load = DEFAULT_LOAD
     if args.legacy_results and args.step != 'plot':
         parser.error('--legacy-results requires --step plot')
     if args.arrival_model == 'poisson' and (args.arrival_sigma is not None or args.legacy_results):
@@ -224,9 +237,10 @@ def main():
     if args.arrival_sigma is None:
         args.arrival_sigma = DEFAULT_SIGMA
     if not historical:
-        if args.protocols and set(args.protocols) - set(WORKLOAD_PROTOCOLS):
-            parser.error('Poisson workload protocols are ' + ', '.join(WORKLOAD_PROTOCOLS))
-        args.protocols = args.protocols or WORKLOAD_PROTOCOLS
+        allowed = BOOST_ABLATION if args.boost_ablation else WORKLOAD_PROTOCOLS
+        if args.protocols and set(args.protocols) - set(allowed):
+            parser.error('Selected suite protocols are ' + ', '.join(allowed))
+        args.protocols = args.protocols or allowed
     for value, lower, name in ((args.duration, 3, 'duration'), (args.timeout, 0, 'timeout'),
                                (args.load, 0, 'load'), (args.arrival_sigma, 0, 'arrival-sigma'),
                                (args.stall_after, 0, 'stall-after')):
@@ -241,7 +255,8 @@ def main():
     diagnostics = (partial(start_diagnostics, args.stall_diagnostics.resolve(), args.stall_after)
                    if args.stall_diagnostics is not None else None)
 
-    matrix = {mode: build_matrix(args, *mode) for mode in selected_modes(args)}
+    protocols = BOOST_ABLATION if args.boost_ablation else None
+    matrix = {mode: build_matrix(args, *mode, protocols=protocols) for mode in selected_modes(args)}
     matrix = {mode: specs for mode, specs in matrix.items() if specs}
     if not matrix:
         parser.error('No matching experiment configurations')
@@ -265,6 +280,17 @@ def main():
         else:
             # Keep previously generated Downloads runs at their original paths.
             base = ROOT / POISSON_PROFILE
+            if args.boost_ablation:
+                base /= 'boost-ablation'
+                for spec in specs:
+                    spec['boost_ablation'] = True
+                    if spec['controller'] != 'OrbUncoupled':
+                        # Delta normally uses 5% above .75. Match the tuned Omega queue.
+                        spec.update(delta_shuffle_fraction=0.10, delta_shuffle_threshold=0.90)
+                    if spec['controller'].startswith('Omega'):
+                        spec.update(omega_boost_threshold=0.90, omega_boost_target=0.90,
+                                    omega_boost_slope=0.4 if spec['controller'] == 'OmegaSlope04' else 0.2,
+                                    omega_boost_flat=spec['controller'] == 'OmegaFlat90')
             if workload != 'downloads':
                 base /= workload
             root = base / mode / f'{REFERENCE_MBPS * args.load:g}Mbps'

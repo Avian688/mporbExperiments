@@ -18,10 +18,11 @@ from runExperiments import PROJECTS, SAMPLES_DIR, SIM_DIR, libraries, logged, pa
 CONTROLLER_PROJECTS = {'LeoCCUncoupled': ('leocc',), 'SaTCPUncoupled': ('os3', 'leosatellites', 'satcp')}
 
 
-def build_matrix(args, experiment, variant, handover):
-    protocols = PARETO_PROTOCOLS if experiment == '6' else MECHANISMS.get(experiment, MAIN)
-    if args.protocols and 'OmegaStartup' in args.protocols:
-        protocols = (*protocols, 'OmegaStartup')
+def build_matrix(args, experiment, variant, handover, *, protocols=None):
+    if protocols is None:
+        protocols = PARETO_PROTOCOLS if experiment == '6' else MECHANISMS.get(experiment, MAIN)
+        if args.protocols and 'OmegaStartup' in args.protocols:
+            protocols = (*protocols, 'OmegaStartup')
     if variant == 'dynamic':
         values = LINK_RATES[:1]
     else:

@@ -29,6 +29,57 @@ from workloadStallDiagnostics import StallMonitor, start_diagnostics
 
 
 class WorkloadEvaluationTests(unittest.TestCase):
+    def test_boost_ablation_matches_170_web_and_changes_only_boost_settings(self):
+        argv = ['runEvaluationWorkload.py', '--step', 'generate', '--values', '1', '--trials', '3']
+        with TemporaryDirectory() as directory, patch.object(workload, 'ROOT', Path(directory)):
+            with patch.object(sys, 'argv', argv + ['--boost-ablation']):
+                workload.main()
+            with patch.object(sys, 'argv', argv + ['--experiments', '2', '--offered-mbps', '170', '--protocols', 'Omega']):
+                workload.main()
+            base = Path(directory) / 'drain/poisson-uniform'
+            suffix = 'web/experiment2/handover/300s/170Mbps'
+            root = base / 'boost-ablation' / suffix
+            specs = json.loads((root / 'matrix.json').read_text())
+            self.assertEqual(len(specs), 18)
+            cases = {s['controller']: s for s in specs if s['trial'] == 3}
+            self.assertEqual(set(cases), {'OrbUncoupled', 'Delta', 'Omega', 'OmegaStartup', 'OmegaSlope04', 'OmegaFlat90'})
+            for key in ('arrivals', 'scenario'):
+                relative, = {s[key] for s in cases.values()}
+                self.assertEqual((root / relative).read_bytes(), (base / suffix / relative).read_bytes())
+            self.assertEqual(len((root / cases['Delta']['arrivals']).read_text().splitlines()), 20801)
+            ini = (root / 'evaluation.ini').read_text()
+            shared = None
+            for controller, spec in cases.items():
+                self.assertTrue(spec['drain_downloads'])
+                section = ini.split(f'[Config {spec["config"]}]\n')[1].split('[Config ')[0]
+                if controller == 'OrbUncoupled':
+                    self.assertIn('tcpAlgorithmClass = "MpOrbUncoupled"', section)
+                    self.assertNotIn('deltaShuffle', section)
+                    continue
+                self.assertIn('deltaShuffleFraction = 0.1', section)
+                self.assertIn('deltaShuffleThreshold = 0.9', section)
+                common = [line.replace(spec['config'], 'CASE') for line in section.splitlines()
+                          if line and 'tcpAlgorithmClass' not in line and 'omegaBoost' not in line]
+                if shared is None:
+                    shared = common
+                self.assertEqual(common, shared)
+                if controller == 'Delta':
+                    self.assertNotIn('omegaBoost', section)
+                    continue
+                self.assertIn('omegaBoostThreshold = 0.9', section)
+                self.assertIn('omegaBoostTarget = 0.9', section)
+                self.assertIn('omegaBoostSlope = ' + ('0.4' if controller == 'OmegaSlope04' else '0.2'), section)
+                self.assertIn('omegaBoostFlat = ' + ('true' if controller == 'OmegaFlat90' else 'false'), section)
+
+    def test_boost_comparisons_pair_by_k_and_trial(self):
+        runs = [dict(value=1, trial=trial, controller=name, config=name, completed=10, failed=0,
+                     goodput_mbps=rate, long_flow_mean_goodput_mbps=rate, mean_second_demand_jain=1, simulation_end_s=310)
+                for trial, name, rate in [(1, 'Delta', 70), (1, 'Omega', 80), (2, 'OmegaStartup', 90)]]
+        fcts = [dict(config=r['config'], size_band='up_to_100kB', p95_ms=100-r['goodput_mbps']) for r in runs]
+        row, = workload_plots.boost_comparisons(runs, fcts)
+        self.assertEqual((row['reference'], row['controller']), ('Delta', 'Omega'))
+        self.assertEqual((row['change_short_p95_ms'], row['change_goodput_mbps']), (-10, 10))
+
     def test_default_workload_suite_replays_identical_requests_across_k(self):
         protocols = {'Omega', 'OmegaStartup', 'OLIA', 'BALIA', 'OrbUncoupled', 'SaTCPUncoupled', 'LeoCCUncoupled'}
         argv = ['runEvaluationWorkload.py', '--step', 'generate', '--trials', '1', '--duration', '12']

@@ -229,6 +229,34 @@ the configured arrival cutoff in drain runs. In `runs.csv`, `offered_mbps`
 records the target and `realised_offered_mbps` counts all requested payload,
 including unfinished downloads, divided by the arrival window in seconds.
 
+**Experiment 2 boost ablation.** Rebuild the changed release libraries before
+running from `simulations/pythonScripts`. Older MPOrb binaries ignore the new
+gain settings.
+
+```sh
+python3 runEvaluationWorkload.py --boost-ablation --cores 6
+```
+
+This selects 170 Mb/s aggregate Poisson Web traffic, handovers, a 300 s
+arrival cutoff and drain. Each K and trial shares one schedule across six
+controllers. The default K = 1–5 and five trials give 150 runs. Add
+`--values 1 3 5 --trials 1` for 18 runs or `--step generate` for inputs only.
+Results and plots use the separate `drain/poisson-uniform/boost-ablation/web`
+subtree.
+
+OrbCC uncoupled retains OrbCC startup. Delta and all Omega cases use Alpha,
+a 10% shuffle budget and a strict U > 0.90 shuffle gate. Delta has no boost.
+Omega and OmegaStartup propose min(0.10, 0.2 × (0.90 − U)) times the fair
+window for U < 0.90. OmegaSlope04 substitutes 0.4 for 0.2. OmegaFlat90 uses
+a constant 0.10 below the gate. The controller takes the larger of the
+ordinary increase and the proposal. Only OmegaStartup adds connection-aware
+startup, whose rate-deficit term can still apply above the boost cutoff.
+
+Alongside the workload tables, `boost_comparisons.csv` reports each controller
+minus its reference for matching K and trial, with completion and failure
+counts. Compare Delta with OrbCC, Omega with Delta, and each Omega variant
+with Omega. A negative short-flow p95 change means faster completions.
+
 Neither K nor link capacity changes the total offered rate. In Experiment 2
 each of A, B and C receives a third of the requests in expectation (28.33 Mbps
 each). Experiment 5 offers 42.5 Mbps per pair even when A has a 20 Mbps link.

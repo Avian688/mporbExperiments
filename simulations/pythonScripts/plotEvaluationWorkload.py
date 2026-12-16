@@ -365,6 +365,24 @@ def connection_fairness_plots(plt, output, summaries, xlabel):
         save_pdf(plt, fig, output / f'{metric.removeprefix("mean_second_")}_vs_utilization')
 
 
+def boost_comparisons(summaries, fcts):
+    """Same K and seed, signed treatment minus reference differences."""
+    runs = {(row['value'], row['trial'], row['controller']): row for row in summaries}
+    short = {row['config']: row['p95_ms'] for row in fcts if row['size_band'] == SIZE_BANDS[0][2]}
+    references = {'Delta': 'OrbUncoupled', 'Omega': 'Delta', 'OmegaStartup': 'Omega',
+                  'OmegaSlope04': 'Omega', 'OmegaFlat90': 'Omega'}
+    for (k, trial, controller), row in runs.items():
+        baseline = runs.get((k, trial, references.get(controller)))
+        if baseline is None:
+            continue
+        yield dict(value=k, trial=trial, reference=baseline['controller'], controller=controller,
+                   reference_completed=baseline['completed'], completed=row['completed'],
+                   reference_failed=baseline['failed'], failed=row['failed'],
+                   change_short_p95_ms=short[row['config']] - short[baseline['config']],
+                   **{f'change_{metric}': row[metric] - baseline[metric] for metric in
+                      ('goodput_mbps', 'long_flow_mean_goodput_mbps', 'mean_second_demand_jain', 'simulation_end_s')})
+
+
 def plot(root, output, configs, *, baseline_root=None):
     import matplotlib
     matplotlib.use('Agg')
@@ -385,6 +403,13 @@ def plot(root, output, configs, *, baseline_root=None):
             series[metric, spec['controller']].append(values)
     write_csv(output / 'runs.csv', summaries)
     write_csv(output / 'fct_by_size.csv', fcts)
+    if first.get('boost_ablation'):
+        comparisons = list(boost_comparisons(summaries, fcts))
+        path = output / 'boost_comparisons.csv'
+        if comparisons:
+            write_csv(path, comparisons)
+        else:
+            path.unlink(missing_ok=True)  # A single-controller plot has no paired comparisons.
     xlabel = SWEEP_LABELS.get(experiment, 'Connections per group')
     if first['variant'] == 'dynamic':
         xlabel = 'Initial link 1 capacity (Mbps)'
