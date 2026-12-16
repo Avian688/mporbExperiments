@@ -644,6 +644,26 @@ class WorkloadEvaluationTests(unittest.TestCase):
             self.assertEqual(summary['completed'], 1)
             self.assertEqual(fct[0]['median_ms'], 1000)
             self.assertAlmostEqual(summary['goodput_mbps'], .008)
+            self.assertEqual(summary['failed'], 0)
+
+            # A lost handshake and a receiver closed after partial delivery
+            # both stay in the denominator, without entering FCT percentiles.
+            with (root / 'arrivals.csv').open('a') as schedule:
+                schedule.write('1,2.7,1,1,10000,0\n2,2.8,2,2,1000,0\n')
+            flow_file = results / 'Omega_V1_Run1.flows.csv'
+            with flow_file.open('a') as stream:
+                stream.write('1,1,10000,0,2.7,-1,-1,3.1\n2,2,1000,200,2.8,2.9,-1,3.2\n')
+            bins = results / 'Omega_V1_Run1.csv'
+            bins.write_text(bins.read_text().replace('2,3,1000,0,0,1000', '2,3,1000,0,200,1200'))
+            summary, fct, _, _ = workload_plots.summarize(root, spec)
+            self.assertEqual((summary['flows'], summary['completed'], summary['failed']), (3, 1, 2))
+            self.assertEqual((fct[0]['offered'], fct[0]['completed'], fct[0]['median_ms']), (3, 1, 1000))
+            valid = flow_file.read_text()
+            for invalid in (valid.replace('2.6,3.5,-1', '2.6,3.5,3.5'),
+                            valid.replace('2.7,-1,-1,3.1', '2.7,-1,-1,-1')):
+                flow_file.write_text(invalid)
+                with self.assertRaisesRegex(ValueError, 'exactly one terminal outcome'):
+                    workload_plots.summarize(root, spec)
 
     def test_fairness_and_long_flow_goodput_from_saved_results(self):
         from matplotlib.axes import Axes

@@ -26,6 +26,7 @@ simple EvaluationWorkloadMetrics
         int portBase = default(1024);
         int portStride = default(6);
         double arrivalCutoff @unit(s) = default(-1s);
+        double drainIdleTimeout @unit(s) = default(600s);
         string flowFile;
         string binFile;
 }

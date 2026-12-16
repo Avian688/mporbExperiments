@@ -170,7 +170,25 @@ bool WorkloadEndpoint::open(const Transfer& transfer)
         session.socket->bind(passivePortBase + portOffset);
         session.socket->listenOnce();
     }
+    metrics->socketOpened(transfer.id, this, id, transfer.sending);
     return true;
+}
+
+const char *WorkloadEndpoint::socketState(int socketId) const
+{
+    auto it = sessions.find(socketId);
+    return it == sessions.end() ? "removed" : TcpSocket::stateName(it->second.socket->getState());
+}
+
+void WorkloadEndpoint::cancelSession(int socketId)
+{
+    Enter_Method_Silent();
+    auto it = sessions.find(socketId);
+    // Never erase the session whose processMessage() is still on the stack.
+    if (it == sessions.end() || it->second.finished)
+        return;
+    it->second.socket->abort();
+    sessions.erase(it);
 }
 
 void WorkloadEndpoint::handleMessage(cMessage *msg)
@@ -263,14 +281,19 @@ void WorkloadEndpoint::socketPeerClosed(TcpSocket *socket)
 
 void WorkloadEndpoint::socketClosed(TcpSocket *socket)
 {
-    sessions.at(socket->getSocketId()).finished = true;
+    auto& session = sessions.at(socket->getSocketId());
+    session.finished = true;
+    // Unlike PEER_CLOSED, CLOSED is definitive. A normal active close
+    // after queuing the object is not proof of delivery or failure.
+    if (session.sending ? !session.payloadSent : session.received < session.bytes)
+        metrics->socketFailed(session.flowId);
 }
 
 void WorkloadEndpoint::socketFailure(TcpSocket *socket, int)
 {
     auto& session = sessions.at(socket->getSocketId());
-    metrics->socketFailed(session.flowId);
     session.finished = true;
+    metrics->socketFailed(session.flowId);
 }
 
 void WorkloadEndpoint::socketStatusArrived(TcpSocket *, TcpStatusInfo *status)

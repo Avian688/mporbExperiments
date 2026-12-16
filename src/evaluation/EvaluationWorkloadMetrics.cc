@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "../workload/WorkloadObserver.h"
+#include "../workload/WorkloadEndpoint.h"
+#include "../../../mptcp/src/transportlayer/tcp/MpTcp.h"
+#include "inet/transportlayer/tcp/flavours/TcpBaseAlgState_m.h"
+#include <iostream>
+#include <sstream>
 #include "EvaluationWorkloadDiagnostics.h"
 
 #include <algorithm>
@@ -21,6 +26,17 @@ using namespace omnetpp;
 
 class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public WorkloadObserver
 {
+    struct Socket {
+        WorkloadEndpoint *app = nullptr;
+        int id = -1;
+
+        inet::tcp::MpTcpConnection *meta() const
+        {
+            auto *tcp = app ? dynamic_cast<inet::tcp::MpTcp *>(app->getParentModule()->getSubmodule("tcp")) : nullptr;
+            return tcp ? tcp->getMetaConnection(id) : nullptr;
+        }
+    };
+
     struct Flow {
         int pair;
         int64_t offered;
@@ -29,6 +45,9 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
         simtime_t established = -1;
         simtime_t completion = -1;
         simtime_t failure = -1;
+        Socket sender, receiver;
+        simtime_t lastProgress = -1;
+        bool done() const { return completion >= SIMTIME_ZERO || failure >= SIMTIME_ZERO; }
         std::vector<std::pair<size_t, uint64_t>> deliveredBySecond;
     };
 
@@ -42,6 +61,8 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
     size_t outstanding = 0;
     cMessage *drainTimer = nullptr;
     bool arrivalsClosed = false;
+    simtime_t idleTimeout, lastProgress;
+    std::unordered_map<int, std::pair<uint32_t, uint32_t>> positions;
     int portBase = 0, portStride = 0;
     simsignal_t payloadSignal;
     EvaluationWorkloadDiagnostics *diagnostics = nullptr;
@@ -65,6 +86,9 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
                 SimTime::parse(getEnvir()->getConfig()->getConfigValue("sim-time-limit"));
         seconds = binCount(duration);
         if (arrivalCutoff >= SIMTIME_ZERO) {
+            idleTimeout = par("drainIdleTimeout");
+            if (idleTimeout <= SIMTIME_ZERO)
+                throw cRuntimeError("drainIdleTimeout must be positive");
             drainTimer = new cMessage("workload-drain");
             scheduleAt(arrivalCutoff, drainTimer);
         }
@@ -110,19 +134,124 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
         return bin < seconds;
     }
 
-    void endWhenDrained()
+    void progress(Flow& flow)
     {
-        // End just after the last byte arrives so its bin has positive width.
-        if (arrivalsClosed && outstanding == 0 && !drainTimer->isScheduled())
-            scheduleAt(simTime() + SimTime::fromRaw(1), drainTimer);
+        lastProgress = flow.lastProgress = simTime();
     }
 
-    void handleMessage(cMessage *) override
+    void terminal(Flow& flow, bool failed)
     {
-        if (arrivalsClosed)
+        if (flow.done())
+            return;
+        (failed ? flow.failure : flow.completion) = simTime();
+        progress(flow);
+        if (outstanding == 0)
+            throw cRuntimeError("Workload outstanding count underflow");
+        --outstanding;
+        if (arrivalsClosed && outstanding == 0) {
+            Enter_Method_Silent();
+            // Include the last byte in a positive-width final bin.
+            rescheduleAt(simTime() + SimTime::fromRaw(1), drainTimer);
+        }
+    }
+
+    using Timers = std::unordered_multimap<int, const cMessage *>;
+
+    void inspectConnection(Flow& flow, inet::tcp::TcpConnection *conn, const Timers *timers, std::ostream *out)
+    {
+        const auto *state = conn->getState();
+        if (!state)
+            return;
+        // Sample cumulative ACK and receive frontiers. Retries, duplicate
+        // segments, pacing and accounting ticks must never buy more time.
+        const auto position = std::make_pair(state->snd_una, state->rcv_nxt);
+        auto [it, inserted] = positions.emplace(conn->getId(), position);
+        if (!inserted && it->second != position) {
+            it->second = position;
+            progress(flow);
+        }
+        if (!out)
+            return;
+        *out << "    " << conn->getFullPath() << " state=" << conn->stateName(conn->getFsmState())
+             << " localPort=" << conn->getLocalPort() << " snd_una=" << state->snd_una
+             << " snd_max=" << state->snd_max << " rcv_nxt=" << state->rcv_nxt
+             << " syn_rexmit_count=" << state->syn_rexmit_count;
+        if (auto *base = dynamic_cast<const inet::tcp::TcpBaseAlgStateVariables *>(state))
+            *out << " rexmit_count=" << base->rexmit_count << " rto=" << base->rexmit_timeout;
+        *out << " timers=[";
+        auto range = timers->equal_range(conn->getId());
+        for (auto t = range.first; t != range.second; ++t)
+            *out << t->second->getName() << '@' << t->second->getArrivalTime() << ' ';
+        *out << "]\n";
+    }
+
+    void inspectOutstanding(std::ostream *out = nullptr)
+    {
+        Timers timers;
+        if (out) {
+            auto *fes = getSimulation()->getFES();
+            for (int i = 0; i < fes->getLength(); ++i) {
+                auto *msg = dynamic_cast<cMessage *>(fes->get(i));
+                if (msg && msg->isSelfMessage())
+                    timers.emplace(msg->getArrivalModuleId(), msg);
+            }
+        }
+        for (auto& [id, flow] : flows) {
+            if (flow.done())
+                continue;
+            if (out)
+                *out << "flow=" << id << " pair=" << flow.pair << " offered=" << flow.offered
+                     << " delivered=" << flow.delivered << " arrival=" << flow.arrival
+                     << " established=" << flow.established << " lastProgress=" << flow.lastProgress << '\n';
+            for (auto *side : {&flow.sender, &flow.receiver}) {
+                if (out)
+                    *out << "  " << (side == &flow.sender ? "sender" : "receiver") << " socket=" << side->id
+                         << " state=" << (side->app ? side->app->socketState(side->id) : "unopened") << '\n';
+                auto *meta = side->meta();
+                if (!meta) {
+                    if (out)
+                        *out << "    no live meta connection\n";
+                    continue;
+                }
+                inspectConnection(flow, meta, &timers, out);
+                for (auto *sub : meta->getSubflows())
+                    inspectConnection(flow, sub, &timers, out);
+            }
+        }
+    }
+
+    void handleMessage(cMessage *msg) override
+    {
+        if (msg != drainTimer)
+            throw cRuntimeError("Unexpected workload timer");
+        if (!arrivalsClosed) {
+            arrivalsClosed = true;
+            lastProgress = simTime();
+        }
+        if (!outstanding)
             endSimulation();
-        arrivalsClosed = true;
-        endWhenDrained();
+        inspectOutstanding();
+        if (simTime() - lastProgress >= idleTimeout) {
+            const std::string path = par("flowFile").stdstringValue() + ".drain.txt";
+            std::ofstream file(path);
+            std::ostringstream dump;
+            dump << "time=" << simTime() << " lastProgress=" << lastProgress << " outstanding=" << outstanding << '\n';
+            inspectOutstanding(&dump);
+            file << dump.str();
+            file.close();
+            if (!file)
+                std::cerr << dump.str() << std::flush;
+            throw cRuntimeError("Workload drain stalled for %s s with %zu outstanding downloads. Diagnostics in %s",
+                                idleTimeout.str().c_str(), outstanding, file ? path.c_str() : "stderr");
+        }
+        scheduleAt(std::min(lastProgress + idleTimeout, simTime() + SimTime(30, SIMTIME_S)), drainTimer);
+    }
+
+    void socketOpened(int id, WorkloadEndpoint *app, int socketId, bool sending) override
+    {
+        auto& flow = flows.at(id);
+        (sending ? flow.sender : flow.receiver) = {app, socketId};
+        progress(flow);
     }
 
     void registerFlow(int id, int64_t bytes, simtime_t arrival, int sender, int receiver, int port, int stride) override
@@ -137,19 +266,24 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
             diagnostics->registerFlow(id, receiver, arrival, port, stride);
     }
 
-    void connectionEstablished(int id) override { flows.at(id).established = simTime(); }
+    void connectionEstablished(int id) override
+    {
+        auto& flow = flows.at(id);
+        if (!flow.done() && flow.established < SIMTIME_ZERO) {
+            flow.established = simTime();
+            progress(flow);
+        }
+    }
 
     void receiveBytes(int id, int64_t bytes) override
     {
         auto& flow = flows.at(id);
+        if (flow.done() || bytes <= 0 || bytes > flow.offered - flow.delivered)
+            throw cRuntimeError("Invalid or post-terminal delivery on flow %d", id);
         flow.delivered += bytes;
-        if (flow.delivered == flow.offered) {
-            flow.completion = simTime();
-            if (flow.failure < SIMTIME_ZERO) {
-                --outstanding;
-                endWhenDrained();
-            }
-        }
+        progress(flow);
+        if (flow.delivered == flow.offered)
+            terminal(flow, false);
         const auto bin = simTime().inUnit(SIMTIME_S);
         if (recordBin(bin)) {
             pairBytes[flow.pair][bin] += bytes;
@@ -165,12 +299,15 @@ class EvaluationWorkloadMetrics : public cSimpleModule, public cListener, public
     void socketFailed(int id) override
     {
         auto& flow = flows.at(id);
-        if (flow.failure < SIMTIME_ZERO) {
-            flow.failure = simTime();
-            if (flow.completion < SIMTIME_ZERO) {
-                --outstanding;
-                endWhenDrained();
-            }
+        if (flow.done())
+            return;
+        terminal(flow, true);
+        // Each flow has a dedicated listenOnce socket. If all SYNs were
+        // lost the listener never armed a timer and cannot infer failure.
+        for (auto *side : {&flow.sender, &flow.receiver}) {
+            auto *meta = side->meta();
+            if (meta && meta->getFsmState() != inet::tcp::TCP_S_CLOSED)
+                side->app->cancelSession(side->id);
         }
     }
 

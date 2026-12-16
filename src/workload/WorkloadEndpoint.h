@@ -67,6 +67,8 @@ class WorkloadEndpoint : public omnetpp::cSimpleModule, public inet::TcpSocket::
     void socketDeleted(inet::TcpSocket *socket) override {}
 
   public:
+    const char *socketState(int socketId) const;
+    void cancelSession(int socketId);
     ~WorkloadEndpoint() override;
 };
 

@@ -149,8 +149,24 @@ completions during the drain. Aggregate goodput, pair fairness and utilisation
 use the arrival window. The existing wall-clock timeout still applies.
 
 New runs and plots go under the `drain/` subdirectory of the workload results
-and plot directories. Rebuild `mporbExperiments` before running them. Use
+and plot directories. Rebuild `mptcp` and then `mporbExperiments` before running them. Use
 `--fixed-stop` for the original schedules and fixed simulation stop.
+
+Every drained download has exactly one of `completion_s` and `failure_s`
+set. Failed downloads retain their delivered byte count and contribute to
+the offered count. Only complete downloads contribute FCT samples.
+`runs.csv` records both `completed` and `failed`. A master peer FIN may
+precede delivery on other subflows. A definitive receiver close with
+missing bytes is a failure.
+
+After arrivals stop, `*.workloadMetrics.drainIdleTimeout` defaults to 600 s
+of inactivity across outstanding downloads. The recorder tracks establishment,
+application bytes and terminal outcomes, and samples cumulative ACK and
+receive sequence numbers at most 30 s apart. Ongoing progress extends the
+drain without a fixed end time. On a stall, the run fails and writes
+`results/<config>.staged.flows.csv.drain.txt` beside the staged results.
+The report lists the outstanding flows, sockets, TCP states, retransmission
+counters and pending timers. The fixed-stop mode has no drain watchdog.
 
 The numbered layouts, rank assignments and route changes match the bulk
 suite. In Experiment 5, A's two subflows share a constrained access link.

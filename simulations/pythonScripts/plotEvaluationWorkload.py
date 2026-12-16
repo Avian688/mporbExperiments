@@ -22,6 +22,7 @@ def flow_metrics(root, spec, starts, ends):
     name = spec['config']
     size_and_fct = []
     delivered = 0
+    failed = 0
     intervals = [[] for _ in spec['paths']]
     with ((root / spec['arrivals']).open(newline='', encoding='utf-8') as schedule,
           (root / 'results' / f'{name}.flows.csv').open(newline='', encoding='utf-8') as results):
@@ -39,6 +40,9 @@ def flow_metrics(root, spec, starts, ends):
                 if actual_bytes:
                     raise ValueError(f'{name}: delivery recorded for a download beyond the replay stop')
                 continue
+            if spec.get('drain_downloads') and (complete >= arrival) == (failure >= arrival):
+                raise ValueError(f'{name}: drained flow {flow["flow_id"]} needs exactly one terminal outcome')
+            failed += int(complete < arrival <= failure)
             end = complete if complete >= arrival else failure if failure >= arrival else ends[-1]
             intervals[pair].append((arrival, end))
             size_and_fct.append((size, complete - arrival if complete >= arrival else np.nan, pair))
@@ -57,7 +61,7 @@ def flow_metrics(root, spec, starts, ends):
             first = np.searchsorted(ends, left, side='right')
             last = np.searchsorted(starts, right)
             demand[first:last, pair] += np.minimum(ends[first:last], right) - np.maximum(starts[first:last], left)
-    return np.asarray(size_and_fct, dtype=float).reshape((-1, 3)), delivered, demand
+    return np.asarray(size_and_fct, dtype=float).reshape((-1, 3)), delivered, demand, failed
 
 
 def available_core_mbits(spec, start, end):
@@ -122,7 +126,7 @@ def summarize(root, spec, *, table_trials=None):
         raise ValueError(f'{name}: incomplete workload bins')
     apps = np.column_stack([fields[f'pair_{pair}_app_bytes'] for pair in range(spec['foreground'])])
     links = np.column_stack([fields[f'link_{link + 1}_wire_bytes'] for link in range(len(spec['capacities']))])
-    flows, delivered, demand = flow_metrics(root, spec, starts, ends)
+    flows, delivered, demand, failed = flow_metrics(root, spec, starts, ends)
     if apps.sum() != delivered:
         raise ValueError(f'{name}: application byte counters and flow totals disagree')
 
@@ -154,7 +158,7 @@ def summarize(root, spec, *, table_trials=None):
                    mean_second_demand_r_fair=finite_mean(r_fair[measuring]),
                    long_flow_mean_goodput_mbps=finite_mean(long_rates),
                    fairness_bins=int((valid_fairness & measuring).sum()), flows=len(flows),
-                   completed=int(completed.sum()))
+                   completed=int(completed.sum()), failed=failed)
     summary.update(connection_metrics(spec, starts, ends, fields, links))
     fct = []
     fct_moments = []

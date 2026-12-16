@@ -6,6 +6,8 @@
 
 namespace mporbexperiments {
 
+class WorkloadEndpoint;
+
 class WorkloadObserver
 {
   public:
@@ -15,6 +17,7 @@ class WorkloadObserver
     virtual void connectionEstablished(int id) = 0;
     virtual void receiveBytes(int id, int64_t bytes) = 0;
     virtual void socketFailed(int id) = 0;
+    virtual void socketOpened(int, WorkloadEndpoint *, int, bool) {}
     virtual void watchDiagnosticConnection(int, omnetpp::cModule *, int, bool) {}
 };
 
