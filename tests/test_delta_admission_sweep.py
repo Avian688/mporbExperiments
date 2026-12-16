@@ -26,7 +26,10 @@ class AdmissionSweepTests(unittest.TestCase):
             gates = [line for line in lines if 'deltaMinAckedBytes' in line]
             if s['controller'] in sweep.OMEGAS:
                 self.assertEqual(gates, [f'**.tcp.deltaMinAckedBytes = {s["delta_min_acked_bytes"]}'])
-                self.assertIn('**.tcp.omegaBoostThreshold = 0.95', lines)
+                self.assertEqual('**.tcp.omegaBoostThreshold = 0.95' in lines, s['controller'] == 'Omega')
+                self.assertEqual(sum('deltaGrantStarters = true' in line for line in lines),
+                                 5 if s['controller'] == 'OmegaPlus' else 0)
+                self.assertEqual(sum('deltaShuffleThreshold = 0.9' in line for line in lines), 5)
                 fractions = [float(line.split('=')[1]) for line in lines if '.deltaShuffleFraction =' in line]
                 self.assertEqual(fractions, [.10] * 5)
                 self.assertIn(f'**.tcp.tcpAlgorithmClass = "MpOrb{s["controller"]}"', lines)

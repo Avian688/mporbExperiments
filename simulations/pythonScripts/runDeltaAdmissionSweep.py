@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Paired Experiment 2 replay for Omega and OmegaStartup admission thresholds."""
+"""Paired Experiment 2 replay for Omega and OmegaPlus admission thresholds."""
 
 import argparse
 import csv
@@ -17,10 +17,10 @@ from plotEvaluation import write_csv
 from runEvaluation import interrupted, library_inputs, simulate
 from runExperiments import SIM_DIR, parallel
 
-OUTPUT = SIM_DIR / 'experiments/evaluationMechanismSweep/experiment2-V5-Run3-60s-delta-admission'
+OUTPUT = SIM_DIR / 'experiments/evaluationMechanismSweep/experiment2-V5-Run3-60s-delta-admission-plus'
 DEFAULT_KB = (0, 64, 100, 250, 500, 1000)
 OTHERS = ('OLIA', 'BALIA', 'OrbUncoupled', 'SaTCPUncoupled', 'LeoCCUncoupled')
-OMEGAS = ('Omega', 'OmegaStartup')
+OMEGAS = ('Omega', 'OmegaPlus')
 STOP = 60
 
 
@@ -35,7 +35,7 @@ def cases(thresholds):
         for controller in OMEGAS:
             specs.append(dict(base, controller=controller, config=f'{controller}_{kb}kB_V5_Run3',
                               delta_min_acked_bytes=1000 * kb, delta_shuffle_fraction=.10,
-                              delta_shuffle_threshold=.75, omega_boost_threshold=.95))
+                              delta_shuffle_threshold=evaluation.OMEGA_SHUFFLE_THRESHOLD))
     for controller in OTHERS:
         specs.append(dict(base, controller=controller, config=evaluation.case_name(base, controller)))
     return specs
@@ -67,7 +67,7 @@ def label(spec):
         return evaluation.PROTOCOLS[controller][2]
     kb = spec['delta_min_acked_bytes'] // 1000
     gate = 'immediate' if not kb else ('1 MB' if kb == 1000 else f'{kb} kB')
-    return ('MPOrb' if controller == 'Omega' else 'MPOrb + startup') + f' · {gate}'
+    return evaluation.PROTOCOLS[controller][2] + f' · {gate}'
 
 
 def read_flows(root, spec):
@@ -168,7 +168,7 @@ def html_table(headers, columns):
     rows = []
     for label_text, *values in zip(*columns, strict=True):
         cells = [re.sub(r'\*\*(.*?)\*\*', r'<strong>\1</strong>', escape(v)) for v in values]
-        kind = 'startup' if '+ startup' in label_text else 'base' if 'MPOrb' in label_text else 'other'
+        kind = 'startup' if 'MPOrb Plus' in label_text else 'base' if 'MPOrb' in label_text else 'other'
         rows.append(f'<tr class="{kind}"><th scope="row">{escape(label_text)}</th>'
                     + ''.join(f'<td>{v}</td>' for v in cells) + '</tr>')
     return f'<div><table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
@@ -197,7 +197,7 @@ def report(short, large, *, html=False):
     intro = [
         'K = 5 · Trial 3 · 85% offered load · 60 s cutoff · No drain period',
         'The threshold is cumulative payload acknowledged across the connection. It gates Delta rate '
-        'advertisement and the mean-rate feedback used by startup. Bold marks the best unrounded value '
+        'advertisement. OmegaPlus startup uses PINT independently of this gate. Bold marks the best unrounded value '
         'in each metric. A dash means no completed requests.']
     sections = [
         ('Short downloads — FCT',

@@ -529,7 +529,7 @@ def add_trial_ellipse(ax, points, centre, colour):
 def route_fairness_goodput_plots(plt, output, groups, variant):
     from matplotlib.ticker import MaxNLocator
 
-    markers = {'Omega': 'h', 'OmegaStartup': 'P', 'OrbUncoupled': 'D', 'LeoCCUncoupled': 'x', 'SaTCPUncoupled': 'v',
+    markers = {'Omega': 'h', 'OmegaStartup': 'P', 'OmegaPlus': 'P', 'OrbUncoupled': 'D', 'LeoCCUncoupled': 'x', 'SaTCPUncoupled': 'v',
                'OLIA': 's', 'BALIA': '^'}
     populations = defaultdict(dict)
     for (controller, value), trials in groups.items():

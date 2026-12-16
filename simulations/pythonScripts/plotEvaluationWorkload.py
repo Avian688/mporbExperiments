@@ -369,7 +369,7 @@ def boost_comparisons(summaries, fcts):
     """Same Link 1 capacity and seed, signed treatment minus reference differences."""
     runs = {(row['value'], row['trial'], row['controller']): row for row in summaries}
     short = {row['config']: row['p95_ms'] for row in fcts if row['size_band'] == SIZE_BANDS[0][2]}
-    references = {'Delta': 'OrbUncoupled', 'Omega': 'Delta', 'OmegaStartup': 'Omega',
+    references = {'Delta': 'OrbUncoupled', 'Omega': 'Delta', 'OmegaPlus': 'Omega', 'OmegaStartup': 'Omega',
                   'OmegaSlope04': 'Omega', 'OmegaFlat90': 'Omega'}
     for (capacity, trial, controller), row in runs.items():
         baseline = runs.get((capacity, trial, references.get(controller)))

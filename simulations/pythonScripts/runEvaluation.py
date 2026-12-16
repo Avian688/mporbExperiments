@@ -21,8 +21,8 @@ CONTROLLER_PROJECTS = {'LeoCCUncoupled': ('leocc',), 'SaTCPUncoupled': ('os3', '
 def build_matrix(args, experiment, variant, handover, *, protocols=None):
     if protocols is None:
         protocols = PARETO_PROTOCOLS if experiment == '6' else MECHANISMS.get(experiment, MAIN)
-        if args.protocols and 'OmegaStartup' in args.protocols:
-            protocols = (*protocols, 'OmegaStartup')
+        if args.protocols:
+            protocols = (*protocols, *(name for name in ('OmegaStartup', 'OmegaPlus') if name in args.protocols))
     if variant == 'dynamic':
         values = LINK_RATES[:1]
     else:

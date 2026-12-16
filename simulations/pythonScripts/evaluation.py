@@ -20,6 +20,7 @@ PROTOCOLS = {
     'OmegaSlope04': ('MpOrb', 'MpOrbOmega', 'MPOrb slope 0.4', '#1674D1'),
     'OmegaFlat90': ('MpOrb', 'MpOrbOmega', 'MPOrb flat 0.90', '#00876C'),
     'OmegaBoost10': ('MpOrb', 'MpOrbOmegaBoost10', 'MPOrb 20% boost cap', '#AD6200'),
+    'OmegaPlus': ('MpOrb', 'MpOrbOmegaPlus', 'MPOrb Plus', '#6B43AE'),
     'OmegaStartup': ('MpOrb', 'MpOrbOmegaStartup', 'MPOrb startup', '#8B47A5'),
     'Alpha': (*ORIGINAL_PROTOCOLS['Alpha'][:2], 'Alpha', '#0C5DA5'),
     'OrbUncoupled': (*ORIGINAL_PROTOCOLS['OrbUncoupled'][:2], 'OrbCC uncoupled', '#8C7300'),
@@ -227,7 +228,9 @@ def config_lines(spec, controller, *, workload=False):
     window_updates = spec.get('mechanism_window_updates', False)
     capture = spec.get('mechanism_capture_s') if workload else None
     omega = algorithm.startswith('MpOrbOmega')
-    tuned_omega = omega and experiment not in MECHANISMS
+    plus = controller == 'OmegaPlus'
+    uses_boost = omega and not plus
+    tuned_omega = plus or (omega and experiment not in MECHANISMS)
     boost_threshold = spec.get('omega_boost_threshold', 0.95 if tuned_omega else 0.75)
     boost_assignment = f'**.tcp.omegaBoostThreshold = {boost_threshold:g}'
     layout = [] if pareto else [f'*.routed = {"true" if experiment in ("4", "5") else "false"}',
@@ -249,7 +252,7 @@ def config_lines(spec, controller, *, workload=False):
              f'**.tcp.typename = "{tcp}"', f'**.tcp.tcpAlgorithmClass = "{algorithm}"']
     if window_updates:
         lines.append('*.recorder.recordWindowUpdates = true')
-        if omega:
+        if uses_boost:
             lines.append(boost_assignment)
     if pareto:
         lines.append(f'*.configurator.config = xmldoc("{PARETO_ROUTES}")')
@@ -262,7 +265,7 @@ def config_lines(spec, controller, *, workload=False):
                       f'*.diagnosticRecorder.omega = {str(omega).lower()}', '*.diagnosticRecorder.recordHandshake = false',
                       '*.diagnosticRecorder.recordAllPairs = true',
                       f'*.diagnosticRecorder.captureStart = {start:g}s', f'*.diagnosticRecorder.captureEnd = {end:g}s']
-            if omega and not window_updates:
+            if uses_boost and not window_updates:
                 lines.append(boost_assignment)
         stride = max(map(len, paths)) + 1
         lines += [f'network = mporbexperiments.evaluation.{network}', '*.recorder.enabled = false',
@@ -271,9 +274,11 @@ def config_lines(spec, controller, *, workload=False):
                   f'*.workloadMetrics.binFile = "results/{name}.staged.csv"']
     elif pareto:
         lines.insert(len(lines) - 1, 'network = mporbexperiments.evaluation.EvaluationPareto')
-    if omega and not (window_updates or capture):
+    if uses_boost and not (window_updates or capture):
         lines.append(boost_assignment)
-    if omega and 'omega_boost_target' in spec:
+    if plus:
+        lines += ['**.tcp.omegaJumpStart = 0.3', '**.tcp.omegaReclaimGain = 0.3', '**.tcp.omegaReclaimCap = 0.5']
+    if uses_boost and 'omega_boost_target' in spec:
         lines.append(f'**.tcp.omegaBoostTarget = {spec["omega_boost_target"]:g}')
         lines.append(f'**.tcp.omegaBoostSlope = {spec["omega_boost_slope"]:g}')
         lines.append(f'**.tcp.omegaBoostFlat = {str(spec["omega_boost_flat"]).lower()}')
@@ -304,6 +309,8 @@ def config_lines(spec, controller, *, workload=False):
             if shuffle and side == 'left':
                 lines += [f'{queue}.deltaShuffleFraction = {shuffle_fraction}', f'{queue}.deltaShuffleInterval = 0s',
                           f'{queue}.deltaShuffleThreshold = {shuffle_threshold:g}']
+                if plus:
+                    lines += [f'{queue}.deltaGrantStarters = true', f'{queue}.pintCountStartingSubflows = true']
     if experiment == '5':
         # A's two ranks share this forward link. Give OrbCC the bottleneck
         # telemetry here without enabling a second Delta shuffler.
@@ -311,6 +318,8 @@ def config_lines(spec, controller, *, workload=False):
         packets = math.ceil(spec['access_mbps'][0] * 1000 * reference_rtt / (8 * MSS))
         lines += [f'*.entry[0].ppp[0].queue.typename = "{access_queue}"',
                   f'*.entry[0].ppp[0].queue.packetCapacity = {packets}']
+        if plus and workload:
+            lines.append('*.entry[0].ppp[0].queue.pintCountStartingSubflows = true')
     lines += [f'**.ppp[*].queue.typename = "{drop_queue}"', '**.ppp[*].queue.packetCapacity = 1000']
     if not leocc:
         lines.append('*.client[*].numApps = 1')

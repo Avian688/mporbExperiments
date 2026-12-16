@@ -63,12 +63,14 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 self.assertIn('deltaShuffleFraction = 0.1', section)
                 self.assertIn('deltaShuffleThreshold = 0.9', section)
                 common = [line.replace(spec['config'], 'CASE') for line in section.splitlines()
-                          if line and 'tcpAlgorithmClass' not in line and 'omegaBoost' not in line]
+                          if line and not any(key in line for key in ('tcpAlgorithmClass', 'omegaBoost',
+                              'omegaJumpStart', 'omegaReclaim', 'deltaGrantStarters', 'pintCountStartingSubflows'))]
                 if shared is None:
                     shared = common
                 self.assertEqual(common, shared)
-                if controller == 'Delta':
+                if controller in ('Delta', 'OmegaPlus'):
                     self.assertNotIn('omegaBoost', section)
+                    self.assertEqual('deltaGrantStarters = true' in section, controller == 'OmegaPlus')
                     continue
                 self.assertIn('omegaBoostThreshold = 0.9', section)
                 self.assertIn('omegaBoostTarget = 0.9', section)
@@ -78,14 +80,14 @@ class WorkloadEvaluationTests(unittest.TestCase):
     def test_boost_comparisons_pair_by_capacity_and_trial(self):
         runs = [dict(value=1, trial=trial, controller=name, config=name, completed=10, failed=0,
                      goodput_mbps=rate, long_flow_mean_goodput_mbps=rate, mean_second_demand_jain=1, simulation_end_s=310)
-                for trial, name, rate in [(1, 'Delta', 70), (1, 'Omega', 80), (2, 'OmegaStartup', 90)]]
+                for trial, name, rate in [(1, 'Delta', 70), (1, 'Omega', 80), (2, 'OmegaPlus', 90)]]
         fcts = [dict(config=r['config'], size_band='up_to_100kB', p95_ms=100-r['goodput_mbps']) for r in runs]
         row, = workload_plots.boost_comparisons(runs, fcts)
         self.assertEqual((row['reference'], row['controller']), ('Delta', 'Omega'))
         self.assertEqual((row['change_short_p95_ms'], row['change_goodput_mbps']), (-10, 10))
 
     def test_default_workload_suite_replays_identical_requests_across_k(self):
-        protocols = {'Omega', 'OmegaStartup', 'OLIA', 'BALIA', 'OrbUncoupled', 'SaTCPUncoupled', 'LeoCCUncoupled'}
+        protocols = {'Omega', 'OmegaPlus', 'OLIA', 'BALIA', 'OrbUncoupled', 'SaTCPUncoupled', 'LeoCCUncoupled'}
         argv = ['runEvaluationWorkload.py', '--step', 'generate', '--trials', '1', '--duration', '12']
         with (TemporaryDirectory() as directory, patch.object(workload, 'ROOT', Path(directory)),
               patch.object(sys, 'argv', argv), patch.object(workload, 'parallel') as parallel,
@@ -101,6 +103,23 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 self.assertEqual({s['profile'] for s in specs}, {'SpaceGEN web'})
                 self.assertTrue(all(s['drain_downloads'] and s['arrival_window_s'] == [2, 12] for s in specs))
                 ini = (manifest.parent / 'evaluation.ini').read_text()
+                self.assertNotIn('OmegaStartup', ini)
+                for spec in specs:
+                    section = ini.split(f'[Config {spec["config"]}]\n')[1].split('[Config ')[0]
+                    if spec['controller'] != 'OmegaPlus':
+                        self.assertNotIn('deltaGrantStarters', section)
+                        self.assertNotIn('pintCountStartingSubflows', section)
+                        continue
+                    self.assertIn('tcpAlgorithmClass = "MpOrbOmegaPlus"', section)
+                    self.assertNotIn('omegaBoost', section)
+                    self.assertIn('omegaJumpStart = 0.3', section)
+                    self.assertIn('omegaReclaimGain = 0.3', section)
+                    self.assertIn('omegaReclaimCap = 0.5', section)
+                    n = 3 if spec['variant'] == 'dynamic' else len(spec['capacities'])
+                    for field in ('deltaGrantStarters = true', 'deltaShuffleThreshold = 0.9',
+                                  'deltaShuffleFraction = 0.10', 'deltaShuffleInterval = 0s'):
+                        self.assertEqual(section.count(field), n)
+                    self.assertEqual(section.count('pintCountStartingSubflows = true'), n + (spec['experiment'] == '5'))
                 self.assertIn('*.workloadMetrics.arrivalCutoff = 12s', ini)
                 self.assertNotIn('sim-time-limit', ini)
                 self.assertTrue(all(s['profile_origin'].endswith('/data/web/correlation.txt') for s in specs))
@@ -182,11 +201,11 @@ class WorkloadEvaluationTests(unittest.TestCase):
             default = 'LeoccQueue' if controller == 'LeoCCUncoupled' else 'DropTailQueue'
             for finite in (True, False):
                 lines = evaluation.config_lines(spec, controller, workload=finite)
-                orb = controller in ('Omega', 'OmegaStartup', 'OrbUncoupled')
+                orb = controller in ('Omega', 'OmegaPlus', 'OrbUncoupled')
                 queue = 'PintQueue' if finite and orb else default
                 self.assertIn(f'*.entry[0].ppp[0].queue.typename = "{queue}"', lines)
                 self.assertIn('*.entry[0].ppp[0].queue.packetCapacity = 105', lines)
-                if controller in ('Omega', 'OmegaStartup'):
+                if controller in ('Omega', 'OmegaPlus'):
                     self.assertIn('*.left[0].ppp[0].queue.typename = "MpOrbDeltaQueue"', lines)
 
     def test_bulk_omega_startup_is_opt_in_and_paired(self):

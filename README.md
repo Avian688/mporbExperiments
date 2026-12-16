@@ -86,18 +86,49 @@ summaries for all groups, including RTT overhead variance in ms².
 Use `--step plot` to regenerate the figures, `--step generate` to inspect
 the inputs, or `--duration 17` to exercise the first handover in a short run.
 
-## Connection-aware Omega startup
+## OmegaPlus
 
-The default finite-download suite includes `OmegaStartup`. For bulk transfers
-with `runEvaluation.py`, select it explicitly with `--protocols`.
-Rebuild `orbtcp` first to regenerate the shared INT message, then rebuild
-`mporb` and `mporbExperiments`. From
-`simulations/pythonScripts`, compare the two controllers on matched arrivals
-and handovers with
+The default finite-download suite pairs `Omega` and `OmegaPlus` on identical
+arrivals and handovers. Rebuild the release libraries in order after the PINT
+queue and controller changes. From the OMNeT++ root with its environment loaded:
 
 ```sh
-python3 runEvaluationWorkload.py --experiments 2 --values 5 --protocols Omega OmegaStartup --cores 2
+for project in orbtcp mporb mporbExperiments; do
+    make -C "samples/$project" MODE=release -j8 || break
+done
 ```
+
+From `samples/mporbExperiments/simulations/pythonScripts`, a paired comparison
+at 170 Mb/s uses the same aggregate demand at every capacity.
+
+```sh
+python3 runEvaluationWorkload.py --experiments 1 --variants static --values 20 60 100 --offered-mbps 170 --protocols Omega OmegaPlus --cores 6
+```
+
+`MpOrbOmegaPlus` inherits Alpha and Delta directly. It uses the larger of
+Alpha and one candidate at each RTT commit below U = 0.95. Fast ACKs keep
+the ordinary Alpha and congestion response. The old Omega boost is absent.
+
+* A new subflow splits 30% of spare BDP with other starters. Its candidate
+  is limited by the room from the committed window to 95% of BDP / N.
+  BDP uses the smoothed queue-corrected RTT. Startup ends at that limit,
+  on loss or on a path change. There is no round limit or mean-rate weight.
+* An established subflow reclaims W × min(0.3 × (0.95 / U − 1), 0.5)
+  bytes. W is its last committed window. The candidate is independent of N.
+* Delta grants either sign to starters above U = 0.90. Each sign has a 10%
+  link-rate budget per average RTT. Positive corrections cannot grow an
+  application-limited window.
+
+For manual configurations select `MpOrbOmegaPlus` with `MpOrbDeltaQueue`.
+Set `deltaGrantStarters = true` on Delta queues and
+`pintCountStartingSubflows = true` on forward PINT and Delta queues. This
+counts each connection once for N and each starting TCP port pair within
+that connection once for S. The TCP defaults are `omegaJumpStart = 0.3`,
+`omegaReclaimGain = 0.3` and `omegaReclaimCap = 0.5`.
+
+### Earlier connection-aware Omega startup
+
+The earlier controller remains available explicitly in `runEvaluation.py`.
 
 For a manual run select `OmegaStartup` in `experimentTestLoadBalance`, or
 set `**.tcp.tcpAlgorithmClass = "MpOrbOmegaStartup"` with `MpOrbDeltaQueue`.
@@ -133,8 +164,8 @@ python3 runEvaluationWorkload.py --cores 25
 ```
 
 This selects 1,505 runs across 43 settings, five 300 s trials and seven
-controllers per setting. The controllers are MPOrb (`Omega`), MPOrb with
-startup (`OmegaStartup`), OLIA, BALIA, uncoupled OrbCC, uncoupled LeoCC and
+controllers per setting. The controllers are MPOrb (`Omega`), MPOrb Plus
+(`OmegaPlus`), OLIA, BALIA, uncoupled OrbCC, uncoupled LeoCC and
 uncoupled SaTCP. Experiment 4 includes handovers by default. Add
 `--experiment4-handover both` to also run the cases without outages
 (1,715 runs total). Use `--dry-run` to list cases, `--step generate` to
@@ -247,11 +278,12 @@ subtree.
 
 OrbCC uncoupled retains OrbCC startup. Delta and all Omega cases use Alpha,
 a 10% shuffle budget and a strict U > 0.90 shuffle gate. Delta has no boost.
-Omega and OmegaStartup propose min(0.10, 0.2 × (0.90 − U)) times the fair
+Omega proposes min(0.10, 0.2 × (0.90 − U)) times the fair
 window for U < 0.90. OmegaSlope04 substitutes 0.4 for 0.2. OmegaFlat90 uses
 a constant 0.10 below the gate. The controller takes the larger of the
-ordinary increase and the proposal. Only OmegaStartup adds connection-aware
-startup, whose rate-deficit term can still apply above the boost cutoff.
+ordinary increase and the proposal. OmegaPlus uses its own startup and
+reclaim rules below 0.95. Its comparison with Omega measures both changes
+together. Use Omega versus Delta to isolate the original boost.
 
 Alongside the workload tables, `boost_comparisons.csv` reports each controller
 minus its reference for matching Link 1 capacity and trial, with completion and failure
@@ -415,14 +447,15 @@ python3 runDeltaAdmissionSweep.py --cores 4
 
 The runner regenerates the 300 s SpaceGEN schedule at load 0.85 and sigma 1,
 then stops each simulation at 60 s with arrivals still active. It tests
-`Omega` and `OmegaStartup` at 0, 64, 100, 250, 500 and 1000 decimal kB
+`Omega` and `OmegaPlus` at 0, 64, 100, 250, 500 and 1000 decimal kB
 of cumulative acknowledged payload. Zero admits the connection immediately.
-The threshold delays both Delta advertisement and the shared mean used
-by startup. Startup rounds still elapse while the gate is closed. Each
-comparison protocol runs once on the same inputs.
+The threshold delays Delta advertisement. OmegaPlus still uses PINT for
+startup and reclaim while the gate is closed. Both controllers use the
+10% shuffle budget above U = 0.90. Each comparison protocol runs once
+on the same inputs.
 
 The output folder is
-`simulations/experiments/evaluationMechanismSweep/experiment2-V5-Run3-60s-delta-admission/`.
+`simulations/experiments/evaluationMechanismSweep/experiment2-V5-Run3-60s-delta-admission-plus/`.
 Open `summary.html` or `summary.md` for the two tables. `short_fct.csv` and
 `large_goodput.csv` include completion counts and unrounded statistics.
 FCT uses each case's completed requests. Goodput for downloads over 1 MB

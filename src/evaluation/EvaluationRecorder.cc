@@ -318,6 +318,8 @@ class EvaluationRecorder : public cSimpleModule, public cListener
                 // Enable the existing commit trace before the first window update using this U.
                 if (auto *omega = dynamic_cast<inet::tcp::MpOrbOmega *>(subflow->getTcpAlgorithm()))
                     omega->enableWindowUpdateTrace();
+                else if (auto *plus = dynamic_cast<inet::tcp::MpOrbOmegaPlus *>(subflow->getTcpAlgorithm()))
+                    plus->enableWindowUpdateTrace();
                 path->tracedSubflow = subflow->getId();
             }
         }

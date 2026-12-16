@@ -33,9 +33,9 @@ EXPERIMENTS = ('1', '2', '3', '4', '5', '6')
 DEFAULT_LOAD = .85
 REFERENCE_MBPS = 100
 POISSON_PROFILE = 'poisson-uniform'
-WORKLOAD_PROTOCOLS = (*evaluation.MAIN, 'OmegaStartup')
+WORKLOAD_PROTOCOLS = (*evaluation.MAIN, 'OmegaPlus')
 BOOST_CAPACITIES = (20, 60, 100)
-BOOST_ABLATION = ('OrbUncoupled', 'Delta', 'Omega', 'OmegaStartup', 'OmegaSlope04', 'OmegaFlat90')
+BOOST_ABLATION = ('OrbUncoupled', 'Delta', 'Omega', 'OmegaPlus', 'OmegaSlope04', 'OmegaFlat90')
 DEFAULT_SIGMA = 1.
 PORT_BASE = 1024
 
@@ -293,7 +293,7 @@ def main():
                     if spec['controller'] != 'OrbUncoupled':
                         # Delta normally uses 5% above .75. Match the tuned Omega queue.
                         spec.update(delta_shuffle_fraction=0.10, delta_shuffle_threshold=0.90)
-                    if spec['controller'].startswith('Omega'):
+                    if spec['controller'] in ('Omega', 'OmegaSlope04', 'OmegaFlat90'):
                         spec.update(omega_boost_threshold=0.90, omega_boost_target=0.90,
                                     omega_boost_slope=0.4 if spec['controller'] == 'OmegaSlope04' else 0.2,
                                     omega_boost_flat=spec['controller'] == 'OmegaFlat90')
