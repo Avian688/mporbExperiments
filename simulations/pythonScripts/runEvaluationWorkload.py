@@ -203,7 +203,8 @@ def main():
     parser.add_argument('--workload', choices=tuple(PROFILES),
                         help='SpaceGEN size distribution (default web, historical replays use downloads)')
     parser.add_argument('--spacegen-dir', type=Path, help='Read the selected model from a SpaceGEN checkout')
-    parser.add_argument('--step', choices=('all', 'generate', 'simulate', 'plot'), default='all')
+    parser.add_argument('--step', choices=('all', 'generate', 'simulate', 'plot', 'fairness'), default='all',
+                        help='fairness reads saved per-second bins only for Experiments 1 and 2')
     parser.add_argument('--legacy-results', action='store_true', help='Plot results saved before the Omega defaults changed')
     parser.add_argument('--fixed-stop', action='store_true', help='Use the original fixed-stop arrival schedule and results')
     parser.add_argument('--stall-diagnostics', type=Path, metavar='DIR',
@@ -229,11 +230,16 @@ def main():
         args.variants = ('static',)
         args.values = args.values or BOOST_CAPACITIES
         args.load = 170 / REFERENCE_MBPS
+    saved_only = args.step in ('plot', 'fairness')
+    if args.step == 'fairness':
+        args.experiments = args.experiments or ('1', '2')
+        if set(args.experiments) - {'1', '2'}:
+            parser.error('--step fairness supports Experiments 1 and 2')
     args.experiments = args.experiments or EXPERIMENTS
     if args.load is None:
         args.load = DEFAULT_LOAD
-    if args.legacy_results and args.step != 'plot':
-        parser.error('--legacy-results requires --step plot')
+    if args.legacy_results and not saved_only:
+        parser.error('--legacy-results requires --step plot or fairness')
     if args.arrival_model == 'poisson' and (args.arrival_sigma is not None or args.legacy_results):
         parser.error('--arrival-sigma and --legacy-results apply only to the historical lognormal model')
     historical = args.arrival_model == 'lognormal' or args.arrival_sigma is not None or args.legacy_results
@@ -254,8 +260,8 @@ def main():
             parser.error(f'--{name} must be finite and greater than {lower}')
     if args.cores < 1 or args.trials < 1:
         parser.error('--cores and --trials must be positive')
-    if args.spacegen_dir and args.step == 'plot':
-        parser.error('--step plot reads saved schedules and does not need --spacegen-dir')
+    if args.spacegen_dir and saved_only:
+        parser.error('Saved results do not need --spacegen-dir')
     if args.stall_diagnostics is not None and args.step not in ('all', 'simulate'):
         parser.error('--stall-diagnostics requires a simulation step')
     diagnostics = (partial(start_diagnostics, args.stall_diagnostics.resolve(), args.stall_after)
@@ -268,7 +274,7 @@ def main():
         parser.error('No matching experiment configurations')
     count = sum(map(len, matrix.values()))
     print(f'{count} workload evaluation runs selected (SpaceGEN {workload.title()})', flush=True)
-    if not args.dry_run and args.step != 'plot':
+    if not args.dry_run and not saved_only:
         profile = object_size_profile(args.spacegen_dir, workload) if args.spacegen_dir else read_profile(workload)
         profile_hash = hashlib.sha256(repr(profile).encode()).hexdigest()
         model = spacegen_model(workload)
@@ -308,7 +314,7 @@ def main():
             for spec in specs:
                 print(spec['config'])
             continue
-        if args.step != 'plot':
+        if not saved_only:
             start, end = arrival_window(args.duration)
             drain = root == drain_root
             for spec in specs:
@@ -328,7 +334,7 @@ def main():
             jobs = [(root, spec, *inputs[spec['controller']], args.timeout, args.rerun, diagnostics)
                     for spec in specs]
             parallel(run_workload, jobs, args.cores)
-        if args.step in ('all', 'plot'):
+        if args.step == 'all' or saved_only:
             from plotEvaluationWorkload import plot
             plots = SIM_DIR / 'plots' / ROOT.name
             baseline_root = None
@@ -340,7 +346,8 @@ def main():
                 output = plots / relative
             else:
                 output = plots / root.relative_to(ROOT)
-            plot(root, output, [spec['config'] for spec in specs], baseline_root=baseline_root)
+            options = {'fairness_only': True} if args.step == 'fairness' else {}
+            plot(root, output, [spec['config'] for spec in specs], baseline_root=baseline_root, **options)
 
 
 if __name__ == '__main__':

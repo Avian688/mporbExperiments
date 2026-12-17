@@ -10,6 +10,7 @@ import numpy as np
 from evaluation import PROTOCOLS, SWEEP_LABELS
 from plotEvaluation import R_FAIR_LABEL, cases_for, finite_mean, write_csv, save_pdf, top_legend
 from plotStyle import plot_style
+from workloadFairness import FairnessStudy, available_core_mbits
 
 
 LONG_FLOW_MIN_BYTES = 10_000_000
@@ -64,17 +65,6 @@ def flow_metrics(root, spec, starts, ends):
     return np.asarray(size_and_fct, dtype=float).reshape((-1, 3)), delivered, demand, failed
 
 
-def available_core_mbits(spec, start, end):
-    capacity = sum(spec['capacities'])
-    available = 0.
-    for event in spec['events']:
-        available += capacity * max(0., min(end, event['down']) - start)
-        start = max(start, event['up'])
-        if 'capacities' in event:
-            capacity = sum(event['capacities'])
-    return available + capacity * max(0., end - start)
-
-
 def sample_moments(values):
     return np.array([values.size, values.sum(), np.dot(values, values)])
 
@@ -110,7 +100,7 @@ def connection_metrics(spec, starts, ends, fields, links):
     )
 
 
-def summarize(root, spec, *, table_trials=None):
+def read_bins(root, spec):
     name = spec['config']
     with (root / 'results' / f'{name}.csv').open(newline='', encoding='utf-8') as stream:
         reader = csv.reader(stream)
@@ -124,8 +114,17 @@ def summarize(root, spec, *, table_trials=None):
     if (not ended_on_time or starts[0] != 0 or
             not np.allclose(ends[:-1], starts[1:]) or np.any(widths <= 0)):
         raise ValueError(f'{name}: incomplete workload bins')
-    apps = np.column_stack([fields[f'pair_{pair}_app_bytes'] for pair in range(spec['foreground'])])
     links = np.column_stack([fields[f'link_{link + 1}_wire_bytes'] for link in range(len(spec['capacities']))])
+    return starts, ends, fields, links
+
+
+def summarize(root, spec, *, table_trials=None, fairness=None):
+    name = spec['config']
+    starts, ends, fields, links = read_bins(root, spec)
+    if fairness is not None:
+        fairness.add(spec, starts, ends, fields, links)
+    widths = ends - starts
+    apps = np.column_stack([fields[f'pair_{pair}_app_bytes'] for pair in range(spec['foreground'])])
     flows, delivered, demand, failed = flow_metrics(root, spec, starts, ends)
     if apps.sum() != delivered:
         raise ValueError(f'{name}: application byte counters and flow totals disagree')
@@ -223,7 +222,8 @@ def sweep_plot(plt, output, rows, metric, xlabel, ylabel, *, show_trial_spread=F
     save_pdf(plt, fig, output)
 
 
-def saved_cases(root, configs, baseline_root=None):
+def saved_cases(root, configs, baseline_root=None, *, bins_only=False):
+    suffixes = ('.csv',) if bins_only else ('.csv', '.flows.csv')
     matrices = {}
     for source in (root, baseline_root):
         if source is None:
@@ -238,7 +238,7 @@ def saved_cases(root, configs, baseline_root=None):
             spec = matrix.get(name)
             if spec is None or (source == baseline_root and spec['controller'] == 'Omega'):
                 continue
-            if all((source / 'results' / f'{name}{suffix}').is_file() for suffix in ('.csv', '.flows.csv')):
+            if all((source / 'results' / f'{name}{suffix}').is_file() for suffix in suffixes):
                 cases.append((source, spec))
                 break
         else:
@@ -252,7 +252,7 @@ def saved_cases(root, configs, baseline_root=None):
         other_source, other = matched.setdefault((spec['value'], spec['trial']), (source, spec))
         if source != other_source and (any(spec[field] != other[field] for field in fields) or
                                        any(not cmp(source / spec[key], other_source / other[key], shallow=False)
-                                           for key in ('arrivals', 'scenario'))):
+                                           for key in (() if bins_only else ('arrivals', 'scenario')))):
             raise ValueError(f'{spec["config"]} and {other["config"]} have different saved workloads or scenarios')
     return cases
 
@@ -342,7 +342,6 @@ def connection_fairness_plots(plt, output, summaries, xlabel):
         ('mean_second_connection_jain', "Jain's fairness (competing downloads)"),
         ('mean_second_connection_r_fair', f'{R_FAIR_LABEL} (competing downloads)'),
         ('mean_second_connection_p10_mbps', 'Mean per-second P10 goodput (Mb/s)'),
-        ('mean_second_connection_p90_p10', 'Mean finite per-second P90/P10'),
     ):
         points = [row for row in recorded if np.isfinite(row[metric])]
         if not points:
@@ -383,24 +382,36 @@ def boost_comparisons(summaries, fcts):
                       ('goodput_mbps', 'long_flow_mean_goodput_mbps', 'mean_second_demand_jain', 'simulation_end_s')})
 
 
-def plot(root, output, configs, *, baseline_root=None):
+def plot(root, output, configs, *, baseline_root=None, fairness_only=False):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
 
-    cases = saved_cases(root, configs, baseline_root)
+    cases = saved_cases(root, configs, baseline_root, bins_only=fairness_only)
     output.mkdir(parents=True, exist_ok=True)
     summaries, fcts = [], []
     series = defaultdict(list)
     _, first = cases[0]
     experiment = first['experiment']
     table_trials = defaultdict(list) if experiment in ('1', '2') else None
+    study = FairnessStudy() if table_trials is not None else None
+    xlabel = SWEEP_LABELS.get(experiment, 'Connections per group')
+    if first['variant'] == 'dynamic':
+        xlabel = 'Initial link 1 capacity (Mbps)'
     for source, spec in cases:
-        summary, fct, edges, traces = summarize(source, spec, table_trials=table_trials)
+        if fairness_only:
+            study.add(spec, *read_bins(source, spec))
+            continue
+        summary, fct, edges, traces = summarize(source, spec, table_trials=table_trials, fairness=study)
         summaries.append(summary)
         fcts.extend(fct)
         for metric, values in traces.items():
             series[metric, spec['controller']].append(values)
+    if study is not None:
+        with plot_style(aggregate=True), plt.rc_context({'text.usetex': False}):
+            study.export(plt, output, first, xlabel, required=fairness_only)
+    if fairness_only:
+        return
     write_csv(output / 'runs.csv', summaries)
     write_csv(output / 'fct_by_size.csv', fcts)
     if first.get('boost_ablation'):
@@ -410,9 +421,6 @@ def plot(root, output, configs, *, baseline_root=None):
             write_csv(path, comparisons)
         else:
             path.unlink(missing_ok=True)  # A single-controller plot has no paired comparisons.
-    xlabel = SWEEP_LABELS.get(experiment, 'Connections per group')
-    if first['variant'] == 'dynamic':
-        xlabel = 'Initial link 1 capacity (Mbps)'
     with plot_style(aggregate=True):
         if table_trials:
             workload_tables(plt, output, table_trials, first)

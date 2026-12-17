@@ -229,11 +229,49 @@ CSV, with no per-download vectors.
 at least two eligible downloads and some delivered bytes. R-fair is the
 population standard deviation divided by the sum of rates. The plots show
 `1 − R-fair`. P10 is the mean of the per-second P10 rates across competition
-seconds, including zero rates. The P90/P10 plot averages finite per-second
-ratios. `runs.csv` also counts infinite ratios and all-zero seconds separately.
+seconds, including zero rates. The finite P90/P10 mean remains in `runs.csv` along with counts
+of infinite ratios and all-zero seconds. Its PDF is retired.
 The utilisation scatter plots use forward core capacity during the same
 seconds as fairness, adjusted for handovers. Each point represents one run.
 Pair-level fairness remains available alongside these figures.
+
+#### Supplementary fairness for Experiments 1 and 2
+
+From `simulations/pythonScripts`, use the saved run matrix and one-second
+CSVs without loading flow files, generating inputs or running simulations.
+
+```sh
+python3 runEvaluationWorkload.py --step fairness --experiments 1 2 --offered-mbps 170
+```
+
+The standard plot step also includes these outputs. The main directory uses
+the full run including drain. The `arrival_window/` subdirectory uses only
+complete bins inside 2–300 s and the recorded arrival interval. Dynamic
+Experiment 1 groups seconds by the Link 1 capacity active after each handover.
+Utilisation divides transmitted wire bits by available forward core capacity
+over the same eligible seconds, accounting for outages.
+
+Each second needs at least two competing downloads and positive total delivery.
+Zero rates and zero P10s count. All-zero seconds are counted separately.
+Each trial contributes one mean per point. Error bars show sample standard
+deviation across contributing trials and are omitted for a single trial.
+
+* `connection_r_fair_by_concurrency.pdf` shows mean per-second 1 − R-fair at
+  every observed exact concurrency. K = 1 has its own page. Open markers
+  identify fewer than five eligible seconds or fewer than two trials.
+* `connection_cv.pdf` uses population standard deviation divided by mean
+  goodput, equal to n × R-fair **within a second**. Lower is better.
+  `connection_cv_vs_utilization.pdf` shows trial points and protocol means.
+* `connection_relative_p10.pdf` shows P10 as a percentage of the same
+  second's mean goodput. Higher is better.
+* `connection_concurrency.pdf` averages concurrency over eligible seconds.
+  The older `runs.csv` concurrency field also counts all-zero seconds.
+
+`connection_fairness_trials.csv` and `connection_fairness_summary.csv` record
+trial means, aggregate means, spread and support. The corresponding exact-count
+files are `connection_r_fair_by_concurrency_trials.csv` and
+`connection_r_fair_by_concurrency.csv`. The `value` column is Link 1 capacity
+in Mb/s or K. Undefined relative metrics are NaN.
 
 Rebuild `mporbExperiments` before recording the new columns. Earlier results
 can still be replotted for pair-level fairness.
