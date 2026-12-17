@@ -20,7 +20,7 @@ PROTOCOLS = {
     'OmegaSlope04': ('MpOrb', 'MpOrbOmega', 'MPOrb slope 0.4', '#1674D1'),
     'OmegaFlat90': ('MpOrb', 'MpOrbOmega', 'MPOrb flat 0.90', '#00876C'),
     'OmegaBoost10': ('MpOrb', 'MpOrbOmegaBoost10', 'MPOrb 20% boost cap', '#AD6200'),
-    'OmegaPlus': ('MpOrb', 'MpOrbOmegaPlus', 'MPOrb Plus', '#6B43AE'),
+    'OmegaPlus': ('MpOrb', 'MpOrbOmegaPlus', 'MPOrb Plus', '#E66000'),
     'OmegaStartup': ('MpOrb', 'MpOrbOmegaStartup', 'MPOrb startup', '#8B47A5'),
     'Alpha': (*ORIGINAL_PROTOCOLS['Alpha'][:2], 'Alpha', '#0C5DA5'),
     'OrbUncoupled': (*ORIGINAL_PROTOCOLS['OrbUncoupled'][:2], 'OrbCC uncoupled', '#8C7300'),
