@@ -23,12 +23,12 @@ REGION_BY_SITE_REGION = {
     'North America': 'Americas',
     'Latin America': 'Americas',
     'Europe': 'Europe',
-    'East Asia and Pacific': 'Asia–Pacific',
-    'West and South Asia': 'Asia–Pacific',
+    'East Asia and Pacific': 'Asia',
+    'West and South Asia': 'Asia',
     'Africa': 'Africa',
 }
-SELECTED_REGIONS = ('Within Americas', 'Within Europe', 'Within Asia–Pacific',
-                    'Americas ↔ Europe', 'Asia–Pacific ↔ Europe')
+SELECTED_REGIONS = ('Within Americas', 'Within Europe', 'Within Asia',
+                    'Americas ↔ Europe', 'Asia ↔ Europe')
 PAPER_STYLES = dict(zip(SELECTED_REGIONS, (('#0C5DA5', 'x'), ('#EB0909', '_'), ('#00B945', 's'),
                                            ('#7E2F8E', 'D'), ('#FF9500', 'h'))))
 OTHER_STYLES = (('#8C7300', 'o'), ('#E83E8C', 'P'), ('#474747', '^'), ('#00876C', 'v'), ('#9E9E9E', '<'))
@@ -300,9 +300,9 @@ def plot_regions(plt, output, ranks, availability, rtt):
             pairs = series[group][0]['different_satellite_pairs' if different_only else 'pairs']
             errorbar(ax, ranks + shift, mean, errors, color=colour, marker=marker,
                      label=f'{region_label(group)} ({pairs})')
-        format_rank_axis(ax, ranks, '$K$ path availability (%)')
+        format_rank_axis(ax, ranks, 'K path availability (%)')
         ax.set_ylim(-5, 105)
-        top_legend(ax)
+        top_legend(ax, columns=3)
         save(plt, fig, output / filename)
 
     if selected:
@@ -346,8 +346,8 @@ def plot(root, output):
     ranks, availability, rtt, complete_rtt, regional_availability, regional_rtt = study_summary(root, output)
     with plot_style():
         for metric, filename, label in (
-            ('path_available_pct', 'path_availability', '$K$ path availability (%)'),
-            ('within_rtt_budget_pct', 'path_availability_within_20ms', '$K$ path availability within 20 ms (%)'),
+            ('path_available_pct', 'path_availability', 'K path availability (%)'),
+            ('within_rtt_budget_pct', 'path_availability_within_20ms', 'K path availability within 20 ms (%)'),
         ):
             fig, ax = plt.subplots(figsize=RTT_SIZE)
             for band, (colour, marker) in zip(BANDS, STYLES):

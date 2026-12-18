@@ -105,8 +105,8 @@ def errorbar(ax, x, y, yerr, *, color, marker, label=None, **kwargs):
     return container
 
 
-def top_legend(axes, handles=None, *, offset=.04):
-    """Place one legend above the axes, on as few rows as fit within their width."""
+def top_legend(axes, handles=None, *, columns=None, offset=.04):
+    """Place one legend above the axes, on as few rows as fit within their width unless columns is given."""
     from matplotlib.lines import Line2D
     from matplotlib.transforms import ScaledTranslation
 
@@ -146,6 +146,8 @@ def top_legend(axes, handles=None, *, offset=.04):
                           bbox_transform=position, ncols=count, columnspacing=.9, handletextpad=.4,
                           handlelength=1.6, labelspacing=.15, borderaxespad=0, borderpad=0)
 
+    if columns:
+        return draw(columns)
     for rows in range(1, len(handles) + 1):
         legend = draw(math.ceil(len(handles) / rows))
         if rows == len(handles) or legend.get_window_extent(renderer).width <= limit:

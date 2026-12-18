@@ -62,15 +62,16 @@ uses only the pair-seconds with all ten paths. The availability CSV also
 includes the four 25-minute blocks and the shared-satellite fraction.
 
 The regional plots use the full saved run and group pairs by both terminal
-locations. The Americas combine North and Latin America, and Asia–Pacific
-combines East Asia and Pacific with West and South Asia.
+locations. The Americas combine North and Latin America, and Asia
+combines East Asia and Pacific with West and South Asia, including the Middle
+East and Oceania.
 `regional_path_availability.pdf` shows the mean fraction of pair-seconds with
 at least K paths for each within-region or cross-region group. Error bars show
 one standard deviation across the sampled pairs' time-averaged availability,
 clipped to 0–100%. The number after each group in the legend is its pair count.
 `regional_path_availability_selected.pdf` keeps the three within-region
-groups for the Americas, Europe and Asia–Pacific, plus Americas–Europe and
-Asia–Pacific–Europe. It conditions availability on both terminals being
+groups for the Americas, Europe and Asia, plus Americas–Europe and
+Asia–Europe. It conditions availability on both terminals being
 attached to different satellites after the same brief-handover sample
 replacement. Distinct-satellite pairs with no route count as unavailable.
 The error bars use only each pair's qualifying seconds, and pairs with no
