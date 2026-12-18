@@ -269,7 +269,7 @@ def study_summary(root, output):
     return ranks, full_availability, rtt_rows, complete_rtt, regional_availability, regional_rtt
 
 
-def format_rank_axis(ax, ranks, ylabel, xlabel='Required paths ($K$)'):
+def format_rank_axis(ax, ranks, ylabel, xlabel='Path rank (K)'):
     ax.set(xlabel=xlabel, ylabel=ylabel, xticks=ranks, xlim=(.6, ranks[-1] + .4))
     ax.xaxis.minorticks_off()
 
