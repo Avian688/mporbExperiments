@@ -20,6 +20,7 @@ COMPLETE_PATH_COUNT = 10
 # Light in fibre travels at about two thirds of its speed in vacuum.
 FIBRE_KM_PER_MS = 299.792458 * 2 / 3
 INTERNET_RTT = Path(__file__).resolve().parent / 'internetRtt' / 'internet_rtt.csv'
+EXAMPLE_INTERNET_RTT = INTERNET_RTT.parent / 'examples' / 'internet_rtt.csv'
 REFERENCE_LINES = {'fibre': ('mean_fibre_rtt_ms', 'Great-circle fibre'),
                    'internet': ('mean_internet_rtt_ms', 'Internet')}
 CDF_RANKS = {2: '2nd path', 3: '3rd path', 4: '4th path', 5: '5th path'}
@@ -333,12 +334,14 @@ def study_summary(root, output):
              unit='ms' if path == 'shortest' else '% of shortest')
         for (label, path), (values, total) in rtt_cdfs.items() for quantile in range(101)])
     examples = []
+    example_internet = load_internet_rtts(pairs, EXAMPLE_INTERNET_RTT)
     for index, row in enumerate(pairs):
         ends = row['source_site'], row['destination_site']
         if ends in EXAMPLE_PAIRS or ends[::-1] in EXAMPLE_PAIRS:
             label = f'{row["source_site"]}–{row["destination_site"]}'
             rtts = shortest_rtts[:, index, None] + overhead[:, index, :]
-            examples.append((label, sample_times, rtts))
+            examples.append((label, sample_times, rtts,
+                             np.nan if example_internet is None else example_internet[index]))
             write_csv(output / f'path_rtt_{label.replace(" ", "").replace("–", "_")}.csv', [
                 dict(time_s=round(time, 3), path_count=int(count), **{f'rank{rank}_rtt_ms': rtt
                                                                         for rank, rtt in zip(ranks, rank_rtts)})
@@ -434,7 +437,7 @@ def plot_rtt_cdfs(plt, output, rtt_cdfs):
     """
     if not rtt_cdfs:
         return
-    fig, axes = plt.subplots(1, len(CDF_RANKS), figsize=(2 * RTT_SIZE[0], 1.5), sharey=True, squeeze=False)
+    fig, axes = plt.subplots(1, len(CDF_RANKS), figsize=(2 * RTT_SIZE[0], RTT_SIZE[1]), sharey=True, squeeze=False)
     fig.subplots_adjust(wspace=.1)
     quantiles = np.linspace(0, 1, 201)
     for ax, (rank, title) in zip(axes.flat, CDF_RANKS.items()):
@@ -447,7 +450,9 @@ def plot_rtt_cdfs(plt, output, rtt_cdfs):
             ax.plot([*np.quantile(values, quantiles), max(EXTRA_RTT_LIMIT_PCT, values[-1])],
                     [*quantiles * share, share], color=colour, marker=marker, markevery=40, linewidth=.75,
                     label=region_label(group))
-        ax.set(title=title, xlabel='Extra RTT (%)', xlim=(0, EXTRA_RTT_LIMIT_PCT), ylim=(0, 1), yticks=(0, .5, 1))
+        # The path name sits inside the empty lower right, so the figure is as tall as the single-column plots.
+        ax.text(.96, .12, title, transform=ax.transAxes, ha='right', va='bottom')
+        ax.set(xlabel='Extra RTT (%)', xlim=(0, EXTRA_RTT_LIMIT_PCT), ylim=(0, 1), yticks=(0, .5, 1))
         # Drop the rightmost tick label except on the last panel so neighbouring labels do not touch.
         ax.xaxis.set_major_locator(plt.MultipleLocator(50))
         if ax is not axes.flat[-1]:
@@ -458,17 +463,23 @@ def plot_rtt_cdfs(plt, output, rtt_cdfs):
     save(plt, fig, output / 'regional_rtt_cdf')
 
 
-def plot_path_rtt(plt, output, label, times, rtts, window):
-    """RTT of each edge-disjoint path of one pair over the first window seconds."""
+def plot_path_rtt(plt, output, label, times, rtts, window, internet=np.nan):
+    """RTT of each edge-disjoint path of one pair over the first window seconds, with its measured Internet RTT."""
     fig, ax = plt.subplots(figsize=RTT_SIZE)
     shown = times < window
     colours = plt.cm.viridis(np.linspace(0, .9, rtts.shape[1]))
     for rank, colour in enumerate(colours, 1):
-        ax.plot(times[shown], rtts[shown, rank - 1], color=colour, linewidth=.75,
-                label=f'K = {rank}' if rank == 1 else str(rank))
-    ax.set(xlabel='Time (s)', ylabel='RTT (ms)', xlim=(0, window))
-    ax.set_ylim(bottom=0)
-    top_legend(ax, columns=rtts.shape[1])
+        ax.plot(times[shown], rtts[shown, rank - 1], color=colour, linewidth=.75, label=str(rank))
+    if math.isfinite(internet):
+        ax.axhline(internet, color='k', linestyle='--', linewidth=.75, label='Internet')
+    # Start at least 10 ms below the lowest path and end 10-30 ms above the top line, with 20 ms ticks.
+    low, high = np.nanmin(rtts[shown]), np.nanmax([np.nanmax(rtts[shown]), internet])
+    bottom = max(0, 10 * math.floor((low - 10) / 10))
+    top = bottom + 20 * math.ceil((high + 10 - bottom) / 20)
+    ax.set(xlabel='Time (s)', ylabel='RTT (ms)', xlim=(0, window), ylim=(bottom, top),
+           yticks=np.arange(bottom, top + 1, 20))
+    ax.yaxis.set_minor_locator(plt.MultipleLocator(10))
+    top_legend(ax)
     save(plt, fig, output / f'path_rtt_{label.replace(" ", "").replace("–", "_")}_{window}s')
 
 
@@ -497,10 +508,10 @@ def plot(root, output):
 
         plot_regions(plt, output, ranks, regional_availability, regional_rtt, internet_rtt)
         plot_rtt_cdfs(plt, output, rtt_cdfs)
-        for label, times, rtts in examples:
+        for label, times, rtts, internet in examples:
             for window in EXAMPLE_WINDOWS_S:
                 if window <= times[-1] + 1:
-                    plot_path_rtt(plt, output, label, times, rtts, window)
+                    plot_path_rtt(plt, output, label, times, rtts, window, internet)
 
         fig, ax = plt.subplots(figsize=RTT_SIZE)
         for band, (colour, marker) in zip(BANDS, STYLES):

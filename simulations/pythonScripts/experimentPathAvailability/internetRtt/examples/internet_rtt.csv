@@ -1,0 +1,2 @@
+source,destination,source_site,destination_site,distance_km,measurements,internet_rtt_ms,min_rtt_ms
+16,20,Boston,London,5264.02,6,72.083,68.883

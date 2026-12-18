@@ -1,0 +1,101 @@
+site_id,site,probe_location,probe_km,anchor,anchor_ip,anchor_km
+0,Vancouver,Vancouver/CA,0.7,ca-van-as852.anchors.atlas.ripe.net,206.108.17.63,0.2
+1,Seattle,Seattle/WA/US,0.0,us-sea-as57695.anchors.atlas.ripe.net,170.39.227.194,0.7
+2,Portland OR,Portland/OR/US,0.0,,,221.4
+3,San Francisco,San Francisco/CA/US,0.0,us-jbk-as16.anchors.atlas.ripe.net,128.3.53.110,19.0
+4,Los Angeles,Los Angeles/CA/US,0.0,us-lax-as20473.anchors.atlas.ripe.net,149.248.18.65,1.0
+5,San Diego,,177.5,us-san-as21623.anchors.atlas.ripe.net,66.181.25.11,30.9
+6,Las Vegas,Las Vegas/NV/US,0.0,us-nvs-as21699.anchors.atlas.ripe.net,64.187.218.3,7.7
+7,Phoenix,Phoenix/AZ/US,0.0,us-phx-as53698.anchors.atlas.ripe.net,192.33.139.235,6.8
+8,Salt Lake City,Salt Lake City/UT/US,0.0,us-slc-as397032.anchors.atlas.ripe.net,136.0.251.253,27.6
+9,Denver,Denver/CO/US,0.9,us-gv4-as30475-client.anchors.atlas.ripe.net,173.248.145.27,16.0
+10,Dallas,Dallas/TX/US,0.9,us-dal-as198990.anchors.atlas.ripe.net,66.51.99.19,0.6
+11,Houston,Houston/TX/US,1.0,us-hou-as16970.anchors.atlas.ripe.net,23.169.254.83,0.8
+12,Chicago,Chicago/IL/US,0.8,us-chi-as30058.anchors.atlas.ripe.net,50.7.0.210,2.1
+13,Minneapolis,Minneapolis/MN/US,15.3,us-mes-as5006.anchors.atlas.ripe.net,206.144.240.4,1.5
+14,Toronto,Toronto/CA,0.0,ca-tor-as62513.anchors.atlas.ripe.net,23.159.16.30,0.4
+15,Montreal,Montreal/CA,0.8,ca-mtr-as40470.anchors.atlas.ripe.net,205.173.253.200,0.3
+16,Boston,Boston/MA/US,0.0,us-jhy-as11488.anchors.atlas.ripe.net,192.1.110.32,7.9
+17,New York,New York/NY/US,0.0,us-nyc-as14061.anchors.atlas.ripe.net,104.131.160.184,0.5
+18,Philadelphia,Havertown/PA/US,31.2,us-pil-as20473.anchors.atlas.ripe.net,207.246.88.250,88.5
+19,Ashburn,Ashburn/VA/US,0.0,us-abn-as208722.anchors.atlas.ripe.net,45.87.135.250,0.5
+20,London,London/GB,0.0,uk-lon-as36236.anchors.atlas.ripe.net,185.40.232.202,2.5
+21,Bristol,Cardiff/GB,40.3,uk-oxf-as28792.anchors.atlas.ripe.net,80.82.241.134,98.8
+22,Birmingham,Birmingham/GB,11.3,uk-tef-as47272.anchors.atlas.ripe.net,199.47.240.23,19.7
+23,Manchester,Manchester/GB,0.0,uk-mnc-as208915.anchors.atlas.ripe.net,103.146.103.69,1.8
+24,Cardiff,Cardiff/GB,0.7,uk-oxf-as28792.anchors.atlas.ripe.net,80.82.241.134,135.3
+25,Glasgow,,193.6,,,192.0
+26,Dublin,Dublin/IE,0.0,ie-dub-as1213.anchors.atlas.ripe.net,193.1.33.11,7.7
+27,Belfast,Douglas/IM,101.8,im-dgs-as201898.anchors.atlas.ripe.net,185.60.88.254,106.1
+28,Paris,Paris/FR,0.0,fr-par-as2486.anchors.atlas.ripe.net,192.134.1.25,2.5
+29,Amsterdam,Amsterdam/NL,0.0,nl-ams-as3333-3.anchors.atlas.ripe.net,193.0.0.164,0.4
+30,Brussels,Brussels/BE,0.0,be-bru-as204059.anchors.atlas.ripe.net,80.67.181.29,3.3
+31,Rotterdam,Rotterdam/NL,0.0,nl-rtm-as24586.anchors.atlas.ripe.net,46.22.180.61,0.4
+32,Hamburg,Hamburg/DE,0.0,de-ham-as62336-client.anchors.atlas.ripe.net,212.122.157.251,1.0
+33,Copenhagen,Copenhagen/DK,0.0,dk-cph-as196827.anchors.atlas.ripe.net,185.23.216.55,3.2
+34,Stockholm,Stockholm/SE,0.0,se-sto-as199150.anchors.atlas.ripe.net,193.180.242.86,0.1
+35,Oslo,Oslo/NO,0.0,no-osl-as207788.anchors.atlas.ripe.net,195.43.159.22,0.8
+36,Madrid,Madrid/ES,0.0,es-mad-as213615.anchors.atlas.ripe.net,91.124.96.62,6.8
+37,Rome,Rome/IT,1.4,it-rom-as24796.anchors.atlas.ripe.net,193.201.40.211,1.0
+38,Berlin,Berlin/DE,0.0,de-ber-as3320-client.anchors.atlas.ripe.net,62.154.179.86,3.0
+39,Warsaw,Warsaw/PL,0.0,pl-wrs-as199524.anchors.atlas.ripe.net,5.188.108.64,0.5
+40,Mexico City,Mexico City/MX,0.0,mx-mex-as42473.anchors.atlas.ripe.net,131.100.0.158,15.5
+41,Guadalajara,Guadalajara/MX,1.1,,,322.2
+42,Monterrey,,216.2,mx-tte-as22894.anchors.atlas.ripe.net,200.94.182.170,15.8
+43,Guatemala City,Guatemala City/GT,1.1,gt-gua-as271885.anchors.atlas.ripe.net,45.68.6.108,0.6
+44,San Jose CR,San Jose/CR,4.9,cr-sjo-as263779.anchors.atlas.ripe.net,200.10.177.93,1.2
+45,Panama City,Panama City/PA,1.1,pa-pty-as272037.anchors.atlas.ripe.net,179.0.200.36,0.4
+46,Bogota,Bogota/CO,6.5,co-bog-as7195.anchors.atlas.ripe.net,200.25.27.111,0.3
+47,Medellin,Medellin/CO,2.5,,,229.6
+48,Quito,Quito/EC,2.5,ec-uio-as263238-client.anchors.atlas.ripe.net,45.173.229.103,11.2
+49,Lima,Lima/PE,1.6,pe-lim-as7195.anchors.atlas.ripe.net,200.25.45.99,0.5
+50,Santiago,Santiago/CL,2.2,cl-scl-as20015-client.anchors.atlas.ripe.net,201.219.153.38,2.5
+51,Buenos Aires,Buenos Aires/AR,1.1,ar-bue-as274011.anchors.atlas.ripe.net,200.50.160.10,0.9
+52,Sao Paulo,Sao Paulo/BR,1.0,br-sao-as401612.anchors.atlas.ripe.net,23.179.216.22,3.5
+53,Rio de Janeiro,Rio de Janeiro/BR,0.0,,,348.0
+54,Casablanca,,244.7,,,501.1
+55,Algiers,,426.6,,,395.2
+56,Tunis,Tunis/TN,1.4,,,307.5
+57,Cairo,Cairo/EG,2.4,,,412.9
+58,Dakar,,827.9,,,827.0
+59,Accra,,409.1,gh-acc-as37271.anchors.atlas.ripe.net,197.157.75.29,1.7
+60,Lagos,Lagos/NG,0.0,ng-lag-as37271.anchors.atlas.ripe.net,197.157.75.38,8.2
+61,Nairobi,,504.3,ke-nbo-as329239.anchors.atlas.ripe.net,102.212.230.245,1.3
+62,Addis Ababa,,1184.5,,,544.0
+63,Johannesburg,Johannesburg/ZA,0.0,za-jnb-as37474.anchors.atlas.ripe.net,196.10.53.7,0.8
+64,Cape Town,Cape Town/ZA,1.1,za-cpt-as37199.anchors.atlas.ripe.net,197.155.3.27,0.7
+65,Dar es Salaam,,1079.9,tz-dar-as327844.anchors.atlas.ripe.net,196.49.5.99,9.3
+66,Istanbul,Istanbul/TR,2.5,tr-ist-as42216.anchors.atlas.ripe.net,212.64.222.80,5.0
+67,Ankara,Ankara/TR,15.2,,,230.0
+68,Beirut,,205.5,lb-bey-as399728.anchors.atlas.ripe.net,38.146.216.130,9.3
+69,Tel Aviv,Tel Aviv/IL,1.1,il-pet-as199524.anchors.atlas.ripe.net,146.185.219.73,7.4
+70,Amman,Jerusalem/IL,70.0,il-pet-as199524.anchors.atlas.ripe.net,146.185.219.73,102.1
+71,Riyadh,Riyadh/SA,4.6,sa-ruh-as208520.anchors.atlas.ripe.net,45.94.14.204,3.8
+72,Dubai,Dubai/AE,13.9,ae-dxb-as42473.anchors.atlas.ripe.net,37.252.245.94,20.9
+73,Tehran,Tehran/IR,2.7,ir-thr-as49556.anchors.atlas.ripe.net,185.249.9.102,0.1
+74,Tashkent,,474.7,uz-tas-as8193.anchors.atlas.ripe.net,84.54.64.38,0.1
+75,Karachi,Karachi/PK,0.0,,,600.8
+76,Delhi,New Delhi/IN,1.1,in-del-as12008.anchors.atlas.ripe.net,156.154.184.254,8.0
+77,Mumbai,Mumbai/IN,1.1,in-bom-as12008.anchors.atlas.ripe.net,156.154.183.254,1.5
+78,Dhaka,Dhaka/BD,2.4,,,287.9
+79,Tokyo,Tokyo/JP,0.0,jp-tyo-as59105.anchors.atlas.ripe.net,103.202.216.76,1.1
+80,Osaka,Osaka/JP,0.0,jp-osa-as45679.anchors.atlas.ripe.net,103.167.46.8,0.7
+81,Seoul,Seoul/KR,0.0,kr-sel-as209710.anchors.atlas.ripe.net,185.238.241.33,2.7
+82,Busan,,322.5,,,288.3
+83,Beijing,Beijing/CN,1.1,,,945.0
+84,Tianjin,Beijing/CN,110.6,,,861.8
+85,Shanghai,Shanghai/CN,1.1,,,684.4
+86,Hangzhou,Hangzhou/CN,2.2,,,594.2
+87,Guangzhou,Guangzhou/CN,1.5,hk-hkg-as202196.anchors.atlas.ripe.net,37.10.40.14,121.2
+88,Hong Kong,Hong Kong/HK,3.5,hk-hkg-as32167.anchors.atlas.ripe.net,103.152.226.255,0.1
+89,Taipei,Taipei/TW,4.6,tw-tpe-as131657.anchors.atlas.ripe.net,103.153.176.111,0.6
+90,Hanoi,Hanoi/VN,1.1,vn-han-as131429.anchors.atlas.ripe.net,42.1.82.1,5.3
+91,Ho Chi Minh City,Ho Chi Minh City/VN,0.0,vn-sgn-as38731-client.anchors.atlas.ripe.net,171.244.19.251,9.6
+92,Bangkok,Bangkok/TH,1.1,th-bkk-as59238.anchors.atlas.ripe.net,103.253.132.25,4.0
+93,Kuala Lumpur,Kuala Lumpur/MY,0.0,my-kul-as3491.anchors.atlas.ripe.net,63.222.188.9,0.4
+94,Singapore,Singapore/SG,6.5,sg-sin-as132337.anchors.atlas.ripe.net,103.69.212.8,0.2
+95,Jakarta,Jakarta/ID,0.0,id-jkt-as133800.anchors.atlas.ripe.net,103.77.105.3,3.2
+96,Manila,Manila/PH,0.0,ph-mkc-as3491.anchors.atlas.ripe.net,63.222.187.5,6.5
+97,Sydney,Sydney/AU,0.0,au-syd-as4826.anchors.atlas.ripe.net,114.31.201.91,0.1
+98,Melbourne,Melbourne/AU,0.0,au-mel-as63956.anchors.atlas.ripe.net,103.52.117.1,0.7
+99,Auckland,Auckland/NZ,0.0,nz-akl-as138398.anchors.atlas.ripe.net,103.121.34.150,0.5

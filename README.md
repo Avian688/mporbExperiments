@@ -95,7 +95,16 @@ x axis stops at 200%. `regional_rtt_cdf_quantiles.csv` lists 1% quantiles and
 availability for each path, plus the shortest-path RTT in ms.
 `path_rtt_Boston_London_600s.pdf` shows the RTT of each of the ten
 Boston–London paths over the first 600 s, and `path_rtt_Boston_London_6000s.pdf`
-covers the full run. `path_rtt_Boston_London.csv` holds the series.
+covers the full run. `path_rtt_Boston_London.csv` holds the series. The
+dashed line is the measured Internet RTT from
+`internetRtt/examples/internet_rtt.csv`, which holds the median of six
+16-packet pings. Three ran from a Boston datacentre probe to a London RIPE
+Atlas anchor and three ran from London to an anchor near Boston.
+`measureInternetRtt.py` makes these measurements with Globalping. To repeat
+them, run it from `simulations/pythonScripts/experimentPathAvailability` with
+`--pairs Boston:London --rounds 6 --output internetRtt/examples`. Without
+`--pairs` it measures every sampled pair into `internetRtt/`, and the regional
+RTT plot then gains an Internet line.
 
 Use `--step plot` to regenerate the figures, `--step generate` to inspect
 the inputs, or `--duration 17` to exercise the first handover in a short run.

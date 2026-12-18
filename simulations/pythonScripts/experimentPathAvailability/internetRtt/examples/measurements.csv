@@ -1,0 +1,7 @@
+pair_id,round,probe_site,anchor_site,probe_city,probe_country,probe_network,probe_asn,probe_km,anchor,anchor_km,min_ms,avg_ms,max_ms,loss_pct,measured_at
+292,0,16,20,Boston,US,Hostinger Operations,47583,0.0,uk-lon-as36236.anchors.atlas.ripe.net,2.5,69.09,69.314,69.855,0,2026-12-18T22:03:32+00:00
+292,1,20,16,London,GB,OVH,16276,4.2,us-jhy-as11488.anchors.atlas.ripe.net,7.9,85.378,85.612,85.752,0,2026-12-18T22:03:41+00:00
+292,2,16,20,Boston,US,Hostinger Operations,47583,0.0,uk-lon-as36236.anchors.atlas.ripe.net,2.5,68.883,69,69.521,0,2026-12-18T22:03:49+00:00
+292,3,20,16,London,GB,OVH,16276,21.0,us-jhy-as11488.anchors.atlas.ripe.net,7.9,74.758,74.853,74.947,0,2026-12-18T22:03:57+00:00
+292,4,16,20,Boston,US,Hostinger Operations,47583,0.0,uk-lon-as36236.anchors.atlas.ripe.net,2.5,68.926,69.093,69.385,0,2026-12-18T22:04:06+00:00
+292,5,20,16,London,GB,OVH,16276,0.0,us-jhy-as11488.anchors.atlas.ripe.net,7.9,81.705,81.979,83.789,0,2026-12-18T22:04:14+00:00
