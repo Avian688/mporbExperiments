@@ -68,7 +68,7 @@ East and Oceania.
 `regional_path_availability.pdf` shows the mean fraction of pair-seconds with
 at least K paths for each within-region or cross-region group. Error bars show
 one standard deviation across the sampled pairs' time-averaged availability,
-clipped to 0–100%. The number after each group in the legend is its pair count.
+clipped to 0–100%. `regional_availability.csv` gives each group's pair count.
 `regional_path_availability_selected.pdf` keeps the three within-region
 groups for the Americas, Europe and Asia, plus Americas–Europe and
 Asia–Europe. It conditions availability on both terminals being

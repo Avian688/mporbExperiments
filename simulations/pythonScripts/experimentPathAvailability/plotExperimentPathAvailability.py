@@ -297,9 +297,7 @@ def plot_regions(plt, output, ranks, availability, rtt):
             sd = np.array([row[f'{prefix}between_pair_sd_pct'] for row in series[group]])
             errors = [np.minimum(mean, sd), np.minimum(100 - mean, sd)]
             colour, marker = styles[group]
-            pairs = series[group][0]['different_satellite_pairs' if different_only else 'pairs']
-            errorbar(ax, ranks + shift, mean, errors, color=colour, marker=marker,
-                     label=f'{region_label(group)} ({pairs})')
+            errorbar(ax, ranks + shift, mean, errors, color=colour, marker=marker, label=region_label(group))
         format_rank_axis(ax, ranks, 'K path availability (%)')
         ax.set_ylim(-5, 105)
         top_legend(ax, columns=3)
