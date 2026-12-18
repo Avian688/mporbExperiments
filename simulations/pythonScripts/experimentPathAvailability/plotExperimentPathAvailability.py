@@ -17,6 +17,8 @@ from plotStyle import RTT_SIZE, errorbar, plot_style, save_figure, top_legend
 
 RTT_BUDGET_MS = 20
 COMPLETE_PATH_COUNT = 10
+# Light in fibre travels at about two thirds of its speed in vacuum.
+FIBRE_KM_PER_MS = 299.792458 * 2 / 3
 STATES = {'offline': 0, 'unreachable': 1, 'direct': 2, 'core': 3}
 STYLES = (('#0C5DA5', 'x'), ('#00B945', 's'), ('#FF9500', 'h'))
 REGION_BY_SITE_REGION = {
@@ -177,6 +179,7 @@ def study_summary(root, output):
     counts, states, overhead, shortest_rtts, sample_times = load_samples(root, study)
     outages = terminal_outages(root, duration, study['site_count'])
     sources, destinations = (np.array([int(row[key]) for row in pairs]) for key in ('source', 'destination'))
+    fibre_rtts = np.array([2 * float(row['distance_km']) / FIBRE_KM_PER_MS for row in pairs])
     connected = np.column_stack([connected_seconds(duration, outages[first], outages[second])
                                  for first, second in zip(sources, destinations)])
     replacements = handover_sample_mask(sample_times, states, outages, sources, destinations, duration,
@@ -244,6 +247,7 @@ def study_summary(root, output):
             continue
         rows = regional_rtt if label in regions else rtt_rows
         group_shortest = shortest_rtts[:, mask] if label in regions else None
+        group_fibre = np.broadcast_to(fibre_rtts[mask], group_shortest.shape) if label in regions else None
         for rank in ranks:
             values = overhead[:, mask, rank - 1]
             available = np.isfinite(values)
@@ -258,6 +262,8 @@ def study_summary(root, output):
                 row['median_rank_rtt_ms'] = np.median(rank_rtt) if rank_rtt.size else np.nan
                 row['mean_shortest_rtt_ms'] = shortest.mean() if shortest.size else np.nan
                 row['mean_rank_rtt_ms'] = rank_rtt.mean() if rank_rtt.size else np.nan
+                fibre = group_fibre[available]
+                row['mean_fibre_rtt_ms'] = fibre.mean() if fibre.size else np.nan
                 row['rank_rtt_sd_ms'] = rank_rtt.std() if rank_rtt.size else np.nan
                 row['overhead_variance_ms2'] = values.var(dtype=np.float64) if values.size else np.nan
             rows.append(row)
@@ -305,13 +311,15 @@ def plot_regions(plt, output, ranks, availability, rtt):
 
     if selected:
         plot_regional_rtt(plt, output, ranks, selected, rtt)
+        plot_regional_rtt(plt, output, ranks, selected, rtt, fibre=True)
 
 
 def region_label(group):
     return group.removeprefix('Within ').replace(' ↔ ', '–')
 
 
-def plot_regional_rtt(plt, output, ranks, selected, rtt):
+def plot_regional_rtt(plt, output, ranks, selected, rtt, fibre=False):
+    """Plot the mean Kth path RTT, optionally against great-circle fibre over the same samples."""
     from matplotlib.lines import Line2D
 
     fig, ax = plt.subplots(figsize=RTT_SIZE)
@@ -324,14 +332,19 @@ def plot_regional_rtt(plt, output, ranks, selected, rtt):
         sd = np.array([row['rank_rtt_sd_ms'] for row in rows])
         ax.plot(ranks, [row['mean_shortest_rtt_ms'] for row in rows],
                 color=colour, linestyle='--', linewidth=.75, alpha=.8)
+        if fibre:
+            ax.plot(ranks, [row['mean_fibre_rtt_ms'] for row in rows],
+                    color=colour, linestyle=':', linewidth=1, alpha=.8)
         errorbar(ax, ranks + shift, mean, [np.minimum(mean, sd), sd], color=colour, marker=marker)
         handles.append(Line2D([], [], color=colour, marker=marker, linewidth=.75, label=region_label(group)))
     format_rank_axis(ax, ranks, 'Mean RTT (ms)')
     ax.set_ylim(bottom=0)
     ax.yaxis.set_major_locator(plt.MultipleLocator(50))
     handles.append(Line2D([], [], color='.35', linestyle='--', linewidth=.75, label='Shortest path'))
+    if fibre:
+        handles.append(Line2D([], [], color='.35', linestyle=':', linewidth=1, label='Great-circle fibre'))
     top_legend(ax, handles)
-    save(plt, fig, output / 'regional_rtt_overhead')
+    save(plt, fig, output / ('regional_rtt_overhead_fibre' if fibre else 'regional_rtt_overhead'))
 
 
 def plot(root, output):
