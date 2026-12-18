@@ -10,18 +10,15 @@ from statistics import mean
 
 from plotExperimentWorkload import (
     DURATION, DEFAULT_LAYOUT, DEFAULT_WORKLOAD_SEED, LARGE_MIN, LAYOUT_NAMES, LONG_MIN,
-    MARKERS, PLOT_PROTOCOLS, SHORT_MAX, SUBFLOW_COUNTS, get_layout, read_cases,
-    save_figure, saved_seeds, scenario_folder,
+    PLOT_PROTOCOLS, SHORT_MAX, SUBFLOW_COUNTS, get_layout, read_cases,
+    save, saved_seeds, scenario_folder,
 )
+from plotStyle import COLOURS, MARKERS, RTT_SIZE, panel_figure, plot_style, top_legend
 
 
 SIZE_PANELS = ((0, SHORT_MAX, 'Up to 100 kB'), (SHORT_MAX, LONG_MIN, 'Over 100 kB to 1 MB'))
-STYLES = {
-    controller: dict(color=f'C{index}', marker=marker)
-    for index, (controller, marker) in enumerate(zip(
-        (name for name in PLOT_PROTOCOLS if name != 'OrbSingle'), (*MARKERS, 'X', 'P')))
-}
-STYLES['OrbSingle'] = dict(color='0.3', marker='d', linestyle='--')
+STYLES = {controller: dict(color=COLOURS[controller], marker=MARKERS[controller]) for controller in PLOT_PROTOCOLS}
+STYLES['OrbSingle']['linestyle'] = '--'
 
 
 def size_class(data, lower, upper):
@@ -65,14 +62,11 @@ def session_ranks(data, folder):
     return tuple(points), tuple(points.values()), True
 
 
-def draw_fct(plt, path, data, seeds, loads, label):
-    fig, axes = plt.subplots(1, 2, figsize=(8.8, 3.8))
-    fig.subplots_adjust(left=.09, right=.98, bottom=.27, top=.79, wspace=.36)
-    fig.suptitle(f'Mean completion time by offered load\n{label}')
-    handles = {}
-    for ax, (lower, upper, title) in zip(axes, SIZE_PANELS):
+def draw_fct(plt, path, data, seeds, loads):
+    fig, axes = panel_figure(plt, 1, 2)
+    for ax, (lower, upper, title) in zip(axes.flat, SIZE_PANELS):
         ax.set(title=title, xlabel='Offered load (Mb/s)', ylabel='Mean FCT (ms)', xticks=loads)
-        ax.grid(axis='y', alpha=.25)
+        ax.xaxis.minorticks_off()
         for controller, points in data.items():
             values = []
             for load in loads:
@@ -82,43 +76,35 @@ def draw_fct(plt, path, data, seeds, loads, label):
                 else:
                     values.append(math.nan)
             if any(math.isfinite(value) for value in values):
-                handles[controller], = ax.plot(loads, values, label=PLOT_PROTOCOLS[controller][2],
-                                               **STYLES[controller])
+                ax.plot(loads, values, linewidth=.3, label=PLOT_PROTOCOLS[controller][2], **STYLES[controller])
         ax.set_ylim(bottom=0)
-    if not handles:
+    if not any(ax.lines for ax in axes.flat):
         plt.close(fig)
         return
-    fig.legend(handles.values(), [PLOT_PROTOCOLS[name][2] for name in handles],
-               loc='lower center', ncol=min(3, len(handles)), frameon=False)
-    save_figure(plt, fig, path)
+    top_legend(axes)
+    save(plt, fig, path)
 
 
-def draw_ranks(plt, path, data, load, seed, k):
-    fig, ax = plt.subplots(figsize=(7.2, 4.4), layout='constrained')
-    ax.set(title=f'Session goodput (1–10 MB)\n{load:g} Mb/s offered · K={k} · Seed {seed}',
-           xlabel='Rank of transport session (lowest goodput first)', ylabel='Goodput (Mb/s)')
-    ax.grid(axis='y', alpha=.25)
-    has_sampled = False
+def draw_ranks(plt, path, data, load, seed):
+    fig, ax = plt.subplots(figsize=RTT_SIZE)
+    ax.set(xlabel='Session rank (lowest goodput first)', ylabel='Goodput (Mb/s)')
     for controller, points in data.items():
         if load not in points:
             continue
         ranks, values, sampled = session_ranks(*points[load][seed])
         if not values:
             continue
-        has_sampled |= sampled
         style = STYLES[controller].copy()
         style.pop('marker')
         if sampled:
             style.update(marker='.', markersize=2)
-        ax.plot(ranks, values, label=PLOT_PROTOCOLS[controller][2], **style)
+        ax.plot(ranks, values, linewidth=.75, label=PLOT_PROTOCOLS[controller][2], **style)
     if not ax.lines:
         plt.close(fig)
         return
-    if has_sampled:
-        ax.set_xlabel('Rank of transport session (lowest first; dots are saved percentiles)')
     ax.set_ylim(bottom=0)
-    ax.legend(loc='lower right', fontsize='small')
-    save_figure(plt, fig, path)
+    top_legend(ax)
+    save(plt, fig, path)
 
 
 def collect(layout, args):
@@ -199,9 +185,8 @@ def main():
             directory.mkdir(parents=True, exist_ok=True)
             if common:
                 seeds = sorted(common)
-                seed_label = 'Seed' if len(seeds) == 1 else 'Seeds'
-                label = f'K={k} · {duration:g} s · Completed downloads · {seed_label} {", ".join(map(str, seeds))}'
-                draw_fct(plt, directory / 'avg_fct_by_load.pdf', data, seeds, loads, label)
+                with plot_style():
+                    draw_fct(plt, directory / 'avg_fct_by_load.pdf', data, seeds, loads)
             else:
                 print(f'{duration:g}s K={k}: no common seed across loads for the mean FCT plot.')
             for load in loads:
@@ -210,8 +195,8 @@ def main():
                     print(f'{duration:g}s K={k} at {load:g} Mb/s: no common seed for the session rank plot.')
                     continue
                 seed = DEFAULT_WORKLOAD_SEED if DEFAULT_WORKLOAD_SEED in matched else min(matched)
-                draw_ranks(plt, directory / f'goodput_by_session_rank_{load:g}Mbps_seed{seed}.pdf',
-                           data, load, seed, k)
+                with plot_style():
+                    draw_ranks(plt, directory / f'goodput_by_session_rank_{load:g}Mbps_seed{seed}.pdf', data, load, seed)
             if len(loads) == 1:
                 print(f'{duration:g}s K={k}: one saved load ({loads[0]:g} Mb/s).')
 

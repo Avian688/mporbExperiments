@@ -8,8 +8,8 @@ from filecmp import cmp
 import numpy as np
 
 from evaluation import PROTOCOLS, SWEEP_LABELS
-from plotEvaluation import R_FAIR_LABEL, cases_for, finite_mean, write_csv, save_pdf, top_legend
-from plotStyle import plot_style
+from plotEvaluation import R_FAIR_LABEL, cases_for, finite_mean, save_pdf, write_csv
+from plotStyle import MARKERS, RTT_SIZE, errorbar, finish_figure, plot_style, top_legend
 from workloadFairness import FairnessStudy, available_core_mbits
 
 
@@ -196,7 +196,7 @@ def sweep_plot(plt, output, rows, metric, xlabel, ylabel, *, show_trial_spread=F
     groups = defaultdict(list)
     for row in rows:
         groups[row['controller'], row['value']].append(row)
-    fig, ax = plt.subplots(figsize=(6, 3), layout='constrained')
+    fig, ax = plt.subplots(figsize=RTT_SIZE)
     for controller in dict.fromkeys(row['controller'] for row in rows):
         trials = [cases_for(groups, controller, value, metric) for value in values]
         if not any(sample.size for sample in trials):
@@ -205,19 +205,18 @@ def sweep_plot(plt, output, rows, metric, xlabel, ylabel, *, show_trial_spread=F
         if metric.endswith('_r_fair'):
             averages = 1 - averages
         name, colour = PROTOCOLS[controller][2:]
-        ax.plot(values, averages, marker='o', color=colour, label=name)
-        if show_trial_spread:
-            spread = np.asarray([sample.std(ddof=1) if sample.size > 1 else np.nan for sample in trials])
-            has_spread = np.isfinite(spread)
-            if has_spread.any():
-                ax.errorbar(np.asarray(values)[has_spread], averages[has_spread], yerr=spread[has_spread],
-                            fmt='none', ecolor=colour, capsize=3)
+        style = dict(color=colour, marker=MARKERS[controller], label=name)
+        spread = np.asarray([sample.std(ddof=1) if sample.size > 1 else np.nan for sample in trials])
+        if show_trial_spread and np.isfinite(spread).any():
+            errorbar(ax, values, averages, spread, **style)
+        else:
+            ax.plot(values, averages, linewidth=.3, **style)
     ax.set(xlabel=xlabel, ylabel=ylabel, xticks=values)
+    ax.xaxis.minorticks_off()
     if metric.endswith(('jain', 'r_fair')):
         ax.set_ylim(top=1.01)
     if show_trial_spread and not ax.lines:
         ax.text(.5, .5, 'No completed downloads over 10 MB', transform=ax.transAxes, ha='center', va='center')
-    ax.grid(alpha=.2)
     top_legend(ax)
     save_pdf(plt, fig, output)
 
@@ -277,8 +276,7 @@ def workload_tables(plt, output, table_trials, spec):
     detail_headers = ['Protocol', *(f'{size}\nFCT (s)' for size in SIZE_LABELS), 'Downloads\ncompleted (%)',
                       *(f'{pair} goodput\n>10 MB (Mb/s)' for pair in pair_labels), core_header]
 
-    with (plt.rc_context({'text.usetex': False, 'pdf.fonttype': 42}),
-          PdfPages(output / 'workload_summary_table.pdf') as compact,
+    with (PdfPages(output / 'workload_summary_table.pdf') as compact,
           PdfPages(output / 'workload_breakdown_table.pdf') as detail):
         for value in sorted({value for value, _ in table_trials}):
             compact_rows, detail_rows = [], []
@@ -330,6 +328,7 @@ def workload_tables(plt, output, table_trials, spec):
                 fig.text(.02, .88, label, weight='bold', fontsize=10)
                 fig.text(.02, .13, 'Flow metrics are mean ± sample SD across completed downloads pooled over trials.', fontsize=8)
                 fig.text(.02, .07, 'Core utilisation uses available forward capacity in the arrival window.', fontsize=8)
+                finish_figure(fig)
                 pdf.savefig(fig)
                 plt.close(fig)
 
@@ -349,17 +348,16 @@ def connection_fairness_plots(plt, output, summaries, xlabel):
         sweep_plot(plt, output / metric.removeprefix('mean_second_'), points, metric, xlabel, ylabel)
         if not metric.endswith(('jain', 'r_fair')):
             continue
-        fig, ax = plt.subplots(figsize=(6, 3), layout='constrained')
+        fig, ax = plt.subplots(figsize=RTT_SIZE)
         for controller in dict.fromkeys(row['controller'] for row in points):
             trials = [row for row in points if row['controller'] == controller]
             name, colour = PROTOCOLS[controller][2:]
             scores = np.asarray([row[metric] for row in trials])
             if metric.endswith('_r_fair'):
                 scores = 1 - scores
-            ax.scatter([row['connection_fairness_core_utilization_pct'] for row in trials],
-                       scores, color=colour, label=name, alpha=.75)
+            ax.plot([row['connection_fairness_core_utilization_pct'] for row in trials], scores,
+                    color=colour, marker=MARKERS[controller], linestyle='none', label=name, alpha=.75)
         ax.set(xlabel='Forward core utilisation (%)', ylabel=ylabel)
-        ax.grid(alpha=.2)
         top_legend(ax)
         save_pdf(plt, fig, output / f'{metric.removeprefix("mean_second_")}_vs_utilization')
 
@@ -408,7 +406,7 @@ def plot(root, output, configs, *, baseline_root=None, fairness_only=False):
         for metric, values in traces.items():
             series[metric, spec['controller']].append(values)
     if study is not None:
-        with plot_style(aggregate=True), plt.rc_context({'text.usetex': False}):
+        with plot_style():
             study.export(plt, output, first, xlabel, required=fairness_only)
     if fairness_only:
         return
@@ -421,7 +419,7 @@ def plot(root, output, configs, *, baseline_root=None, fairness_only=False):
             write_csv(path, comparisons)
         else:
             path.unlink(missing_ok=True)  # A single-controller plot has no paired comparisons.
-    with plot_style(aggregate=True):
+    with plot_style():
         if table_trials:
             workload_tables(plt, output, table_trials, first)
         sweep_plot(plt, output / 'goodput', summaries, 'goodput_mbps', xlabel, 'Aggregate goodput (Mbps)')
@@ -441,14 +439,13 @@ def plot(root, output, configs, *, baseline_root=None, fairness_only=False):
                                ('red_added_path', r'Red $X \to T$ TCP payload (Mbps)')):
             if not any(key == metric for key, _ in series):
                 continue
-            fig, ax = plt.subplots(figsize=(6, 3.1), layout='constrained')
+            fig, ax = plt.subplots(figsize=RTT_SIZE)
             for (key, controller), samples in series.items():
                 if key == metric:
                     label, color = PROTOCOLS[controller][2:]
-                    ax.stairs(finite_mean(samples), edges, baseline=None, color=color, label=label)
-            ax.axvline(first['join'], color='0.4', linestyle=':', label='Red adds second path')
+                    ax.stairs(finite_mean(samples), edges, baseline=None, color=color, linewidth=.75, label=label)
+            ax.axvline(first['join'], color='0.4', linestyle=':', linewidth=.75, label='Red adds second path')
             ax.set(xlabel='Time (s)', ylabel=ylabel, xlim=(0, edges[-1]), ylim=(0, None))
-            ax.grid(alpha=.2)
             top_legend(ax)
             save_pdf(plt, fig, output / metric)
     print(f'Workload plots and summaries: {output}', flush=True)

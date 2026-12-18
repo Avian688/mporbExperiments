@@ -6,16 +6,18 @@ import random
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from plotStyle import COLOURS
+
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 SIM_DIR = PROJECT_DIR / 'simulations'
 SAMPLES_DIR = PROJECT_DIR.parent
 REPO_DIR = SAMPLES_DIR.parent
 PROTOCOLS = {
-    'Delta': ('MpOrb', 'MpOrbDelta', 'Delta', '#882255'),
-    'Omega': ('MpOrb', 'MpOrbOmega', 'Omega', '#E69F00'),
-    'Alpha': ('MpOrb', 'MpOrbSemiCoupledAlpha', 'Alpha', '#0072B2'),
-    'OrbUncoupled': ('MpOrb', 'MpOrbUncoupled', 'OrbCC uncoupled', '#009E73'),
-    'CubicUncoupled': ('MpTcp', 'MpTcpMetaCubic', 'CUBIC uncoupled', '#D55E00'),
+    'Delta': ('MpOrb', 'MpOrbDelta', 'Delta', COLOURS['Delta']),
+    'Omega': ('MpOrb', 'MpOrbOmega', 'Omega', COLOURS['Omega']),
+    'Alpha': ('MpOrb', 'MpOrbSemiCoupledAlpha', 'Alpha', COLOURS['Alpha']),
+    'OrbUncoupled': ('MpOrb', 'MpOrbUncoupled', 'OrbCC uncoupled', COLOURS['OrbUncoupled']),
+    'CubicUncoupled': ('MpTcp', 'MpTcpMetaCubic', 'CUBIC uncoupled', COLOURS['CubicUncoupled']),
 }
 SHUFFLE = {'Delta', 'Omega'}
 RUN_COUNTS = {1: 50, 2: 50, 3: 5, 4: 5}

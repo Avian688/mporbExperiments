@@ -107,7 +107,7 @@ that parameter alone creates no ping app or packet.
 
 Each requested K produces **two compact heatmaps**, with the six controllers
 as columns and the five terminal pairs as rows, matching OrbTCP's orientation.
-Figures are 6.6 × 3.1 inches, with short titles and no descriptive footer.
+Figures are 6.6 × 3.1 inches, with no title or descriptive footer.
 
 - `goodput_K1` … `goodput_K5`: numbers and colours are mean receiver goodput in Mbps.
 - `delay_K1` … `delay_K5`: numbers and colours are **raw mean RTT in ms**.
@@ -305,8 +305,8 @@ Sender terminals 5–9 have sender diagnostics; receiving terminals 10–14 have
 goodput, throughput and HoL plots. Metrics from different terminals are never
 combined in one figure. The ten supported metrics are goodput, RTT, CWND, U, HoL blocked bytes,
 receiver throughput, sender retransmission rate, bytes in flight, cumulative
-MPTCP reinjected bytes, and RTO count. Figures use the existing experiments'
-17-by-5-inch trace style for each independent plot. Sender
+MPTCP reinjected bytes, and RTO count. Figures use the shared
+4.5-by-1.2-inch paper style for each independent plot. Sender
 subflow curves identify their path rank and connection ID. Receiver throughput
 curves retain their connection IDs; passive-side IDs are not assumed to be
 path-rank order. CWND and bytes in flight are displayed in MSS units (1200 B),

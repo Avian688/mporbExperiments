@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from experiments import SIM_DIR, PROTOCOLS, METRICS, MSS, RUN_COUNTS, run_numbers, directory, recorded_metrics
-from plotStyle import TRACE_SIZE, plot_style, save_figure
+from plotStyle import RTT_SIZE, plot_style, save_figure, top_legend
 
 LABELS = {
     'goodput': ('Goodput (Mbps)', 1e-6),
@@ -21,11 +21,6 @@ LABELS = {
     'holBlockedBytes': ('HoL blocked bytes', 1),
     'metaReinjectedBytes': ('Cumulative meta-level reinjected bytes', 1),
 }
-TITLES = {'goodput': 'Goodput', 'cwnd': 'CWND', 'rtt': 'RTT', 'srtt': 'SRTT',
-          'throughput': 'Throughput', 'mbytesInFlight': 'Bytes In-Flight',
-          'retransmissionRate': 'Retransmission Rate', 'queueLength': 'Queue Length',
-          'bandwidth': 'Bandwidth', 'holBlockedBytes': 'HoL Blocking',
-          'metaReinjectedBytes': 'Reinjected Bytes'}
 RATES = {'goodput', 'throughput', 'retransmissionRate'}
 
 
@@ -76,13 +71,13 @@ def read_series(path, horizon=None, bins=3000):
 
 
 @plot_style()
-def draw(paths, metric, output, title, horizon=None, capacity=None):
+def draw(paths, metric, output, horizon=None, capacity=None):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    fig, ax = plt.subplots(figsize=TRACE_SIZE)
+    fig, ax = plt.subplots(figsize=RTT_SIZE)
     curves = 0
     for path in paths:
         series = read_series(path, horizon)
@@ -92,21 +87,18 @@ def draw(paths, metric, output, title, horizon=None, capacity=None):
             series = np.vstack((series, [horizon, series[-1, 1]]))
         label = path.stem.removesuffix('__' + metric).removeprefix('twoPathDumbbell.')
         ax.step(series[:, 0], series[:, 1] * LABELS[metric][1],
-                where='pre' if metric in RATES else 'post', label=label)
+                where='pre' if metric in RATES else 'post', linewidth=.75, label=label)
         curves += 1
     if capacity is not None:
-        ax.step(capacity[:, 0], capacity[:, 1], where='post', color='purple',
-                linestyle='--', label='Available Bandwidth')
-    if curves or capacity is not None:
-        ax.legend(fontsize=8, loc='upper left')
-    else:
+        ax.step(capacity[:, 0], capacity[:, 1], where='post', color='.3',
+                linewidth=.75, linestyle='--', label='Available Bandwidth')
+    if not curves and capacity is None:
         ax.text(.5, .5, 'No recorded samples', ha='center', va='center', transform=ax.transAxes)
-    ax.set(xlabel='Time (s)', ylabel=LABELS[metric][0], title=title)
+    ax.set(xlabel='Time (s)', ylabel=LABELS[metric][0])
     ax.set_ylim(bottom=0)
     if horizon is not None:
         ax.set_xlim(0, horizon)
-    ax.grid(True)
-    fig.tight_layout(rect=[0, 0, 1, 1], pad=1.)
+    top_legend(ax)
     save_figure(fig, output)
     plt.close(fig)
     return curves
@@ -130,11 +122,6 @@ def plot_metrics(configs, metrics):
                 continue
             paths = sorted(out.glob(f'*__{metric}.csv'))
             output = SIM_DIR / 'plots' / f'experiment{config["experiment"]}' / 'individual' / config['config'] / metric
-            title = f'{TITLES[metric]} - {PROTOCOLS[config["protocol"]][2]}'
-            if config['rtt_ms'] is not None:
-                title += f', R={config["rtt_ms"]} ms'
-            if config['layout'] is not None:
-                title += f' ({config["layout"].lower()})'
             capacity = None
             if metric == 'goodput' and config['experiment'] <= 2:
                 from analyze import available_capacity
@@ -143,7 +130,7 @@ def plot_metrics(configs, metrics):
                     if r[k] < config['sim_time'])})
                 times = np.asarray(events)
                 capacity = np.column_stack((times, available_capacity(records, times).sum(axis=0)))
-            draw(paths, metric, output, title, config['sim_time'], capacity)
+            draw(paths, metric, output, config['sim_time'], capacity)
             figures += 1
     if not figures:
         raise ValueError('No selected extracted runs to plot; run extraction first')
@@ -168,7 +155,7 @@ def main(default_experiment=None, default_metric=None):
         if len(metrics) != 1:
             parser.error('Direct CSV plotting requires one metric, e.g. --metrics cwnd')
         metric = metrics[0]
-        draw(args.files, metric, args.output or Path(metric), TITLES[metric], args.sim_time)
+        draw(args.files, metric, args.output or Path(metric), args.sim_time)
         return
     if args.experiment is None:
         parser.error('--experiment is required when no CSV files are supplied')

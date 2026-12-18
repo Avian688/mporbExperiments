@@ -6,6 +6,7 @@ import random
 import xml.etree.ElementTree as ET
 
 from experiments import MSS, PROTOCOLS as ORIGINAL_PROTOCOLS, SIM_DIR, general, set_channel, write_scenario
+from plotStyle import COLOURS
 
 
 ROOT = SIM_DIR / 'experiments' / 'evaluation'
@@ -13,22 +14,21 @@ OMEGA_PROFILE = 'omega-shuffle10-boost095'
 OMEGA_SHUFFLE_THRESHOLD = 0.90
 NED = SIM_DIR.parent / 'src' / 'evaluation' / 'EvaluationDumbbell.ned'
 PARETO_NED = NED.with_name('EvaluationPareto.ned')
-# Reuse the OrbCC figure palette across the numbered and mechanism plots.
 PROTOCOLS = {
-    'Delta': (*ORIGINAL_PROTOCOLS['Delta'][:2], 'Delta', '#EB0909'),
-    'Omega': (*ORIGINAL_PROTOCOLS['Omega'][:2], 'MPOrb', '#FF9500'),
-    'OmegaSlope04': ('MpOrb', 'MpOrbOmega', 'MPOrb slope 0.4', '#1674D1'),
-    'OmegaFlat90': ('MpOrb', 'MpOrbOmega', 'MPOrb flat 0.90', '#00876C'),
-    'OmegaBoost10': ('MpOrb', 'MpOrbOmegaBoost10', 'MPOrb 20% boost cap', '#AD6200'),
-    'OmegaPlus': ('MpOrb', 'MpOrbOmegaPlus', 'MPOrb Plus', '#E83E8C'),
-    'OmegaStartup': ('MpOrb', 'MpOrbOmegaStartup', 'MPOrb startup', '#8B47A5'),
-    'Alpha': (*ORIGINAL_PROTOCOLS['Alpha'][:2], 'Alpha', '#0C5DA5'),
-    'OrbUncoupled': (*ORIGINAL_PROTOCOLS['OrbUncoupled'][:2], 'OrbCC uncoupled', '#8C7300'),
-    'LeoCCUncoupled': ('MpTcp', 'MpTcpMetaCubic', 'LeoCC uncoupled', '#7E2F8E'),
-    'SaTCPUncoupled': ('EvaluationSatcp', 'MpTcpMetaCubic', 'SaTCP uncoupled', '#00B945'),
-    'OLIA': ('MpTcp', 'MpTcpOlia', 'OLIA', '#1674D1'),
-    'BALIA': ('MpTcp', 'MpTcpBalia', 'BALIA', '#EB0909'),
-    'OmegaNonEdgeDisjoint': ('MpOrb', 'MpOrbOmegaNonEdgeDisjoint', 'MPOrb shared-link', '#AD6200'),
+    'Delta': (*ORIGINAL_PROTOCOLS['Delta'][:2], 'Delta', COLOURS['Delta']),
+    'Omega': (*ORIGINAL_PROTOCOLS['Omega'][:2], 'MPOrb', COLOURS['Omega']),
+    'OmegaSlope04': ('MpOrb', 'MpOrbOmega', 'MPOrb slope 0.4', COLOURS['OmegaSlope04']),
+    'OmegaFlat90': ('MpOrb', 'MpOrbOmega', 'MPOrb flat 0.90', COLOURS['OmegaFlat90']),
+    'OmegaBoost10': ('MpOrb', 'MpOrbOmegaBoost10', 'MPOrb 20% boost cap', COLOURS['OmegaBoost10']),
+    'OmegaPlus': ('MpOrb', 'MpOrbOmegaPlus', 'MPOrb Plus', COLOURS['OmegaPlus']),
+    'OmegaStartup': ('MpOrb', 'MpOrbOmegaStartup', 'MPOrb startup', COLOURS['OmegaStartup']),
+    'Alpha': (*ORIGINAL_PROTOCOLS['Alpha'][:2], 'Alpha', COLOURS['Alpha']),
+    'OrbUncoupled': (*ORIGINAL_PROTOCOLS['OrbUncoupled'][:2], 'OrbCC uncoupled', COLOURS['OrbUncoupled']),
+    'LeoCCUncoupled': ('MpTcp', 'MpTcpMetaCubic', 'LeoCC uncoupled', COLOURS['LeoCCUncoupled']),
+    'SaTCPUncoupled': ('EvaluationSatcp', 'MpTcpMetaCubic', 'SaTCP uncoupled', COLOURS['SaTCPUncoupled']),
+    'OLIA': ('MpTcp', 'MpTcpOlia', 'OLIA', COLOURS['OLIA']),
+    'BALIA': ('MpTcp', 'MpTcpBalia', 'BALIA', COLOURS['BALIA']),
+    'OmegaNonEdgeDisjoint': ('MpOrb', 'MpOrbOmegaNonEdgeDisjoint', 'MPOrb shared-link', COLOURS['OmegaNonEdgeDisjoint']),
 }
 MAIN = ('Omega', 'OLIA', 'BALIA', 'OrbUncoupled', 'LeoCCUncoupled', 'SaTCPUncoupled')
 MECHANISMS = {'A': ('Delta', 'Omega'), 'B': ('OrbUncoupled', 'Alpha', 'Delta', 'Omega')}

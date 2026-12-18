@@ -67,7 +67,7 @@ combines East Asia and Pacific with West and South Asia.
 `regional_path_availability.pdf` shows the mean fraction of pair-seconds with
 at least K paths for each within-region or cross-region group. Error bars show
 one standard deviation across the sampled pairs' time-averaged availability,
-clipped to 0–100%. The legend gives each group's pair count.
+clipped to 0–100%. The number after each group in the legend is its pair count.
 `regional_path_availability_selected.pdf` keeps the three within-region
 groups for the Americas, Europe and Asia–Pacific, plus Americas–Europe and
 Asia–Pacific–Europe. It conditions availability on both terminals being
@@ -75,11 +75,10 @@ attached to different satellites after the same brief-handover sample
 replacement. Distinct-satellite pairs with no route count as unavailable.
 The error bars use only each pair's qualifying seconds, and pairs with no
 qualifying seconds do not contribute.
-`regional_rtt_overhead.pdf` shows the same five groups at the OrbCC paper RTT
-figure width of 4.5 inches and a height of 2 inches. Solid lines show mean propagation RTT of the
-Kth path, with shading of one standard deviation each side of the mean.
-Dashed lines show mean shortest-path RTT for the same pair-seconds where the
-Kth path exists.
+`regional_rtt_overhead.pdf` shows the same five groups. Solid lines show mean propagation RTT of the Kth path, with error bars of one
+standard deviation each side of the mean. Dashed lines show mean shortest-path
+RTT for the same pair-seconds where the Kth path exists. That set shrinks as K
+grows, so the gap between the lines is the cost of the Kth path.
 `regional_availability.csv` and `regional_rank_rtt.csv` contain the underlying
 summaries for all groups, including RTT overhead variance in ms².
 
@@ -257,11 +256,13 @@ Each trial contributes one mean per point. Error bars show sample standard
 deviation across contributing trials and are omitted for a single trial.
 
 * `connection_r_fair_by_concurrency.pdf` shows mean per-second 1 − R-fair at
-  every observed exact concurrency. K = 1 has its own page. Open markers
-  identify fewer than five eligible seconds or fewer than two trials.
+  every observed exact concurrency. K = 1 has its own page. Faint
+  markers, open where the shape allows, have fewer than five eligible seconds
+  or fewer than two trials.
 * `connection_cv.pdf` uses population standard deviation divided by mean
   goodput, equal to n × R-fair **within a second**. Lower is better.
-  `connection_cv_vs_utilization.pdf` shows trial points and protocol means.
+  `connection_cv_vs_utilization.pdf` shows trials as small faint markers and
+  protocol means as large ones.
 * `connection_relative_p10.pdf` shows P10 as a percentage of the same
   second's mean goodput. Higher is better.
 * `connection_concurrency.pdf` averages concurrency over eligible seconds.
@@ -998,8 +999,7 @@ The earlier combined `experiment1and2/joined_goodput_cdf.*` outputs are retired
 when a new CDF is generated.
 
 Each responsiveness experiment also writes `rtt_cdf.png` / `.pdf` in its own
-plot directory: **RTT without Loss** for experiment 1 and **RTT with Loss** for
-experiment 2. As in OrbTCP, positive finite sender RTT samples are averaged
+plot directory, without loss for experiment 1 and with loss for experiment 2. As in OrbTCP, positive finite sender RTT samples are averaged
 within integer-second bins, then those bin means are averaged. For multipath,
 this is done separately for each of the two sending subflows, and their means
 receive equal weight. Each complete trial contributes one average RTT in ms to
@@ -1025,18 +1025,19 @@ defaults to both; `--metrics rtt` or `--metrics goodput` selects just one type.
 The named goodput/RTT CDF launchers default to their respective type. No extra
 vectors are recorded and existing exports need no simulation or re-extraction.
 
-Plot presentation follows the OrbTCP scripts: nominal **5 × 2 inch CDFs**, with
-`Average Goodput (Mbps)` or `Average RTT (ms)` / `% of Trials`, and
-**4.5 × 1.2 inch RTT ratio plots**,
-with `RTT (ms)` / `Goodput Ratio`. Aggregate titles are concise: Responsiveness,
-Responsiveness with Loss, Inter-RTT Fairness, and Intra-RTT Fairness (aligned or
-mirrored). Serif fonts, inward ticks, thin lines/error bars, and controller
-markers follow OrbTCP's scientific style; controller colours stay consistent.
-The shared style is self-contained, following the
+Every plotting script in this project uses the OrbCC paper style defined in
+`pythonScripts/plotStyle.py`. Single plots and traces are **4.5 × 1.2 inches**,
+like OrbTCP Experiments 4 and 5, and figures with several panels repeat that
+panel. CDFs keep the paper's **5 × 2 inches**. Heatmaps and tables keep their own
+sizes. Plots have no grid, thin lines, faded capped error bars and a legend above
+the axes. Figures have no titles, because the folder and file names identify
+them. Panel titles remain. Each controller has one colour and marker in every
+experiment, set by `COLOURS` and `MARKERS`. The style is self-contained, following the
 [SciencePlots base settings](https://github.com/garrettj403/SciencePlots/blob/master/src/scienceplots/styles/science.mplstyle).
 It uses LaTeX when available and falls back to Matplotlib's native serif text,
-so plotting requires no new package or mandatory TeX installation. Aggregate
-exports use tight bounds, with room for titles and legends.
+so plotting requires no new package or mandatory TeX installation. Exports use
+tight bounds, so a legend with several rows makes the page taller, not the axes
+smaller.
 
 Experiments 3/4 plot **min(A goodput, B goodput) / max(A goodput, B goodput)**
 against swept RTT, using each connection's application goodput across both
@@ -1070,9 +1071,8 @@ Individual PNG/PDF figures are written to
 connection/thread as a separate curve. Bounded time-bin reduction preserves
 first/last values and extrema when plotting long vectors. Missing/no-event
 vectors are labelled as having no recorded samples, rather than invented zeros.
-Individual traces use OrbTCP's **17 × 5 inch** layout, short metric/controller
-titles, upper-left legends, and grids. CWND and bytes in flight are displayed
-in **MSS units using this suite's 1200-byte MSS**; extracted vectors remain in
+Individual traces use the shared 4.5 × 1.2 inch style. CWND and bytes in flight
+are displayed in **MSS units using this suite's 1200-byte MSS**; extracted vectors remain in
 their original units. Responsiveness goodput traces also show the summed
 available bandwidth of both paths, with zero contribution during outages.
 PNG exports use 300 dpi and PDFs retain vector curves. Styling does not change

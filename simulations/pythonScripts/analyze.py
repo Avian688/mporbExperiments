@@ -11,7 +11,7 @@ import tempfile
 import numpy as np
 from experiments import SIM_DIR, PROTOCOLS, TCP_METRICS, QUEUE_METRICS, recorded_metrics, directory
 from streamScaveCsv import vector_records, tokens
-from plotStyle import CDF_SIZE, RTT_SIZE, MARKERS, plot_style, save_figure
+from plotStyle import CDF_SIZE, MARKERS, RTT_SIZE, errorbar, plot_style, save_figure, top_legend
 
 BLOCK = 65536
 RECEIVER_THREAD = re.compile(r'\.server\[(\d+)\]\.app\[0\]\.thread_\d+$')
@@ -322,7 +322,7 @@ def ratio_observation(summary):
                 samples=len(ratios), both_idle_samples=int(np.count_nonzero(window & finite & (maximum == 0))))
 
 
-@plot_style(aggregate=True, cdf=True)
+@plot_style(cdf=True)
 def plot_cdf(summaries):
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
@@ -354,13 +354,11 @@ def plot_cdf(summaries):
     ax.step(x, y, where='post', color='black')
     controller_handles = [Line2D([], [], color=PROTOCOLS[p][3], label=PROTOCOLS[p][2]) for p in PROTOCOLS if p in present]
     controller_handles.append(Line2D([], [], color='black', label='Capacity reference'))
-    ax.legend(handles=controller_handles, loc='upper left', ncols=3, fontsize=7,
-              columnspacing=.8, handletextpad=.5)
+    top_legend(ax, controller_handles)
     ax.set(xlabel='Average Goodput (Mbps)',
-           ylabel=r'\% of Trials' if plt.rcParams['text.usetex'] else '% of Trials',
+           ylabel='% of Trials',
            ylim=(0, 105), yticks=[0, 50, 100])
-    ax.set_title('Responsiveness' if number == 1 else 'Responsiveness with Loss')
-    save_figure(fig, output / 'goodput_cdf', aggregate=True)
+    save_figure(fig, output / 'goodput_cdf')
     plt.close(fig)
     write_csv(output / 'plot_data.csv', observations)
     write_csv(output / 'capacity_reference.csv', [dict(run=run, seed=seed, average_capacity_mbps=value)
@@ -373,7 +371,7 @@ def plot_cdf(summaries):
     print(f'Experiment {number} goodput CDF: {output}', flush=True)
 
 
-@plot_style(aggregate=True, cdf=True)
+@plot_style(cdf=True)
 def plot_rtt_cdf(summaries):
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
@@ -412,19 +410,17 @@ def plot_rtt_cdf(summaries):
             for (run, seed, _), value in sorted(references.items())])
     else:
         (output / 'base_rtt_reference.csv').unlink(missing_ok=True)
-    ax.legend(handles=handles, loc='upper left', ncols=3, fontsize=7,
-              columnspacing=.8, handletextpad=.5)
+    top_legend(ax, handles)
     ax.set(xlabel='Average RTT (ms)',
-           ylabel=r'\% of Trials' if plt.rcParams['text.usetex'] else '% of Trials',
+           ylabel='% of Trials',
            ylim=(0, 105), yticks=[0, 50, 100])
-    ax.set_title('RTT without Loss' if number == 1 else 'RTT with Loss')
-    save_figure(fig, output / 'rtt_cdf', aggregate=True)
+    save_figure(fig, output / 'rtt_cdf')
     plt.close(fig)
     included = sum(row['included'] for row in observations)
     print(f'Experiment {number} RTT CDF: {output} ({included}/{len(observations)} valid trials)', flush=True)
 
 
-@plot_style(aggregate=True)
+@plot_style()
 def plot_ratios(summaries):
     import matplotlib.pyplot as plt
     from matplotlib.ticker import ScalarFormatter
@@ -452,19 +448,13 @@ def plot_ratios(summaries):
                 deviations.append(std)
                 plot_data.append(dict(protocol=protocol, layout=layout, rtt_ms=rtt,
                                       metric='goodput_ratio', n=len(values), mean=mean, std=std))
-            _, caps, bars = ax.errorbar(rtts, means, yerr=deviations, marker=MARKERS[protocol],
-                linewidth=.30, elinewidth=.75, capsize=2, capthick=.75, color=color, label=label)
-            for item in (*caps, *bars):
-                item.set_alpha(.5)
+            errorbar(ax, rtts, means, deviations, color=color, marker=MARKERS[protocol], label=label)
         ax.set(xlabel='RTT (ms)', ylabel='Goodput Ratio', ylim=(0, 1.1))
         for axis in (ax.xaxis, ax.yaxis):
             axis.set_major_formatter(ScalarFormatter())
-        ax.legend(fontsize='small', ncols=len(PROTOCOLS), loc='upper center',
-                  bbox_to_anchor=(.5, 1.20), columnspacing=1., handletextpad=.5,
-                  labelspacing=.1, borderaxespad=0.)
-        ax.set_title('Inter-RTT Fairness' if number == 3 else f'Intra-RTT Fairness ({layout.lower()})', pad=27)
+        top_legend(ax)
         name = 'inter_rtt' if number == 3 else f'intra_rtt_{layout.lower()}'
-        save_figure(fig, output / name, aggregate=True)
+        save_figure(fig, output / name)
         plt.close(fig)
     write_csv(output / 'plot_data.csv', plot_data)
     write_csv(output / 'ratio_runs.csv', observations)

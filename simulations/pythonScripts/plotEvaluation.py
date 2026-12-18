@@ -9,9 +9,7 @@ import numpy as np
 
 from evaluation import PROTOCOLS, ROOT, SWEEP_LABELS
 from experiments import SIM_DIR
-from plotStyle import MARKERS, RTT_SIZE, TRACE_SIZE, plot_style, save_figure
-
-EVALUATION_MARKERS = {**MARKERS, 'LeoCCUncoupled': 'x', 'SaTCPUncoupled': 'v', 'OLIA': 's', 'BALIA': '^'}
+from plotStyle import MARKERS, RTT_SIZE, errorbar, panel_figure, plot_style, save_figure, top_legend
 
 
 @dataclass
@@ -402,17 +400,9 @@ CURVES = {
 }
 
 
-def save_pdf(plt, fig, path, *, aggregate=True):
-    save_figure(fig, path, aggregate=aggregate, formats=('pdf',))
+def save_pdf(plt, fig, path):
+    save_figure(fig, path, formats=('pdf',))
     plt.close(fig)
-
-
-def top_legend(ax):
-    handles, labels = ax.get_legend_handles_labels()
-    if handles:
-        ax.legend([handle.lines[0] if hasattr(handle, 'lines') else handle for handle in handles], labels,
-                  loc='lower center', bbox_to_anchor=(.5, 1.02), ncol=min(3, len(handles)),
-                  fontsize='small', columnspacing=.8, handletextpad=.4)
 
 
 def focus_fairness_axis(ax):
@@ -430,12 +420,12 @@ def cases_for(groups, controller, value, metric):
 def reference_line(ax, values, ideal, metric):
     if metric in ('a_mbps', 'b_mbps', 'c_mbps') and ideal:
         index = 'abc'.index(metric[0])
-        ax.plot(values, [ideal[value][index] for value in values], '--', color='0.3', label='Feasible max-min')
+        ax.plot(values, [ideal[value][index] for value in values], '--', color='0.3', linewidth=.75, label='Feasible max-min')
     if metric == 'a_rank2_mbps' and ideal:
         reference = [(200 - 2 * value) / 3 for value in values]
-        ax.plot(values, reference, '--', color='0.3', label='Full-use max-min')
+        ax.plot(values, reference, '--', color='0.3', linewidth=.75, label='Full-use max-min')
     if metric == 'core_util_pct' or metric == 'a_access_util_pct':
-        ax.axhline(100, color='0.3', linestyle='--', label='Nominal capacity')
+        ax.axhline(100, color='0.3', linestyle='--', linewidth=.75, label='Nominal capacity')
     if metric.endswith('_delta_net_mbps'):
         ax.axhline(0, color='0.7', linewidth=.5)
 
@@ -449,9 +439,8 @@ def sweep_panel(ax, xlabel, panel, groups, values, ideal):
         averages = [finite_mean(series) for series in runs]
         spread = [(avg - series.min(), series.max() - avg) if len(series) else (0, 0)
                   for avg, series in zip(averages, runs)]
-        ax.errorbar(values, averages, yerr=np.maximum(0, np.asarray(spread).T), color=colour,
-                    marker=EVALUATION_MARKERS.get(controller, 'o'), markersize=3.5, linewidth=.5,
-                    elinewidth=.65, capsize=2, label=name)
+        errorbar(ax, values, averages, np.maximum(0, np.asarray(spread).T), color=colour,
+                 marker=MARKERS[controller], label=name)
     if ax.containers:
         reference_line(ax, values, ideal, metric)
     if metric in ('mean_second_jain', 'mean_second_r_fair', 'allocation_jain', 'allocation_r_fair'):
@@ -461,10 +450,8 @@ def sweep_panel(ax, xlabel, panel, groups, values, ideal):
     elif metric in ('recovery_s', 'convergence_s', 'unused_mbit_first5', 'before_release_mbps', 'after_release_mbps'):
         ax.set_ylim(bottom=0)
     ax.set(xlabel=xlabel, ylabel=ylabel, xticks=values)
-    ax.grid(alpha=.2)
-    if ax.containers:
-        top_legend(ax)
-    else:
+    ax.xaxis.minorticks_off()
+    if not ax.containers:
         ax.text(.5, .5, 'No observed values', ha='center', transform=ax.transAxes, fontsize='small')
 
 
@@ -475,15 +462,16 @@ def sweep_plot(plt, output, number, groups, specs, *, panels=None, filename='sum
     xlabel = SWEEP_LABELS[number]
     columns = min(2, len(panels))
     rows = (len(panels) + columns - 1) // columns
-    size = (RTT_SIZE[0] * columns, (RTT_SIZE[1] + 1.25) * rows)
-    fig, axes = plt.subplots(rows, columns, figsize=size, layout='constrained', squeeze=False)
+    fig, axes = panel_figure(plt, rows, columns)
     for ax, panel in zip(axes.flat, panels):
         sweep_panel(ax, xlabel, panel, groups, values, ideal)
         single, single_ax = plt.subplots(figsize=RTT_SIZE)
         sweep_panel(single_ax, xlabel, panel, groups, values, ideal)
+        top_legend(single_ax)
         save_pdf(plt, single, output / f'{filename}_{panel[0]}')
     for ax in list(axes.flat)[len(panels):]:
         ax.remove()
+    top_legend(list(axes.flat)[:len(panels)])
     save_pdf(plt, fig, output / filename)
 
 
@@ -506,11 +494,10 @@ def fairness_goodput_plots(plt, output, groups):
                     points.append((1 - x if metric == 'mean_second_r_fair' else x, y))
             if points:
                 x, y = zip(*points)
-                ax.plot(x, y, marker='o', markersize=3.5, linestyle='none', color=colour, label=name)
+                ax.plot(x, y, marker=MARKERS[controller], linestyle='none', color=colour, label=name)
         ax.set(xlabel=xlabel, ylabel=GOODPUT_LABEL)
         ax.xaxis.set_major_locator(MaxNLocator(nbins=5))
         ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
-        ax.grid(alpha=.2)
         top_legend(ax)
         save_pdf(plt, fig, output / filename)
 
@@ -529,8 +516,6 @@ def add_trial_ellipse(ax, points, centre, colour):
 def route_fairness_goodput_plots(plt, output, groups, variant):
     from matplotlib.ticker import MaxNLocator
 
-    markers = {'Omega': 'h', 'OmegaStartup': 'P', 'OmegaPlus': 'P', 'OrbUncoupled': 'D', 'LeoCCUncoupled': 'x', 'SaTCPUncoupled': 'v',
-               'OLIA': 's', 'BALIA': '^'}
     populations = defaultdict(dict)
     for (controller, value), trials in groups.items():
         points = [(1 - row['settled_mean_second_r_fair'], row['settled_goodput_mbps']) for row in trials]
@@ -544,43 +529,33 @@ def route_fairness_goodput_plots(plt, output, groups, variant):
             _, _, name, colour = PROTOCOLS[controller]
             centre = points.mean(axis=0)
             add_trial_ellipse(ax, points, centre, colour)
-            ax.plot(*centre, marker=markers[controller], markersize=6, linestyle='none',
+            ax.plot(*centre, marker=MARKERS[controller], linestyle='none',
                     color=colour, label=name)
         ax.xaxis.set_major_locator(MaxNLocator(nbins=5))
         ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
-        ax.grid(alpha=.2)
-
-    def legend(fig, axes):
-        handles = {handle.get_label(): handle for ax in axes for handle in ax.lines}
-        fig.legend(handles.values(), handles.keys(), loc='upper center', ncol=len(handles),
-                   fontsize='small', columnspacing=1.1, handletextpad=.4)
 
     ylabel = 'Aggregate goodput (Mb/s)'
     for value, population in sorted(populations.items()):
-        fig, ax = plt.subplots(figsize=(6.5, 2.7))
-        fig.subplots_adjust(top=.8, bottom=.21)
+        fig, ax = plt.subplots(figsize=RTT_SIZE)
         draw(ax, population)
         ax.set(xlabel=R_FAIR_LABEL, ylabel=ylabel, xlim=(min(.98, ax.get_xlim()[0]), 1.005))
-        legend(fig, [ax])
+        top_legend(ax)
         filename = f'goodput_r_fair_{value}' if variant == 'random' else 'goodput_r_fair'
         save_pdf(plt, fig, output / filename)
 
     if len(populations) > 1:
-        columns = min(3, len(populations))
+        columns = min(2, len(populations))
         rows = (len(populations) + columns - 1) // columns
-        fig, axes = plt.subplots(rows, columns, figsize=(3.2 * columns, 2.05 * rows + .55),
-                                 sharex=True, sharey=True, squeeze=False)
-        fig.subplots_adjust(left=.09, right=.98, bottom=.15, top=.86, wspace=.22, hspace=.45)
+        fig, axes = panel_figure(plt, rows, columns, sharex=True, sharey=True)
         for ax, (value, population) in zip(axes.flat, sorted(populations.items())):
             draw(ax, population)
             ax.set_title(f'{value} connections')
-            ax.tick_params(labelbottom=True)
+            ax.set(xlabel=R_FAIR_LABEL, ylabel=ylabel)
+            ax.tick_params(labelbottom=True, labelleft=True)
         for ax in list(axes.flat)[len(populations):]:
             ax.remove()
         axes[0, 0].set_xlim(min(.98, axes[0, 0].get_xlim()[0]), 1.005)
-        fig.supxlabel(R_FAIR_LABEL, y=.035)
-        fig.supylabel(ylabel, x=.015)
-        legend(fig, fig.axes)
+        top_legend(fig.axes)
         save_pdf(plt, fig, output / 'goodput_r_fair')
 
 
@@ -591,8 +566,7 @@ def deterministic_connection_goodput_plot(plt, output, groups):
     markers = ('^', 'o', '+')
     role_labels = ('Gains private link', 'Loses private link', 'Routes stay the same')
     fields = ('settled_mean_second_r_fair', *(f'settled_{role}_goodput_mbps' for role in DETERMINISTIC_ROLES))
-    fig, ax = plt.subplots(figsize=(6.5, 3.05))
-    fig.subplots_adjust(top=.74, bottom=.19)
+    fig, ax = plt.subplots(figsize=RTT_SIZE)
     controller_handles = []
     for (controller, _), trials in groups.items():
         samples = np.asarray([[row[field] for field in fields] for row in trials]).reshape(-1, len(fields))
@@ -600,13 +574,13 @@ def deterministic_connection_goodput_plot(plt, output, groups):
         if not len(samples):
             continue
         _, _, name, colour = PROTOCOLS[controller]
-        controller_handles.append(Line2D([], [], color=colour, linewidth=2, label=name))
+        controller_handles.append(Line2D([], [], color=colour, label=name))
         for column, marker in enumerate(markers, start=1):
             points = np.column_stack((1 - samples[:, 0], samples[:, column]))
             centre = points.mean(axis=0)
             add_trial_ellipse(ax, points, centre, colour)
             ax.plot(*centre, color=colour, marker=marker, markerfacecolor='none',
-                    markersize=6, markeredgewidth=1.1, linestyle='none')
+                    linestyle='none')
 
     if not controller_handles:
         plt.close(fig)
@@ -614,13 +588,11 @@ def deterministic_connection_goodput_plot(plt, output, groups):
     ax.set(xlabel=R_FAIR_LABEL, ylabel='Connection goodput (Mb/s)', xlim=(min(.98, ax.get_xlim()[0]), 1.005))
     ax.xaxis.set_major_locator(MaxNLocator(nbins=5))
     ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
-    ax.grid(alpha=.2)
-    fig.legend(handles=controller_handles, loc='upper center', ncol=len(controller_handles),
-               fontsize='small', columnspacing=1.1, handletextpad=.4)
     role_handles = [Line2D([], [], color='0.25', marker=marker, markerfacecolor='none',
                            linestyle='none', label=label) for marker, label in zip(markers, role_labels)]
-    fig.legend(handles=role_handles, loc='upper center', bbox_to_anchor=(.5, .9),
-               ncol=len(role_handles), fontsize='small', columnspacing=1.1, handletextpad=.4)
+    roles = top_legend(ax, role_handles)
+    offset = roles.get_window_extent(fig.canvas.get_renderer()).height / fig.dpi + .08
+    top_legend(ax, controller_handles, offset=offset)
     save_pdf(plt, fig, output / 'connection_goodput_r_fair')
 
 
@@ -629,26 +601,25 @@ def trace_panels(plt, output, panels, series, prefix, bounds, xlabel, reference)
         for controller, (time, fields) in series.items():
             _, _, label, colour = PROTOCOLS[controller]
             if metric in fields and np.isfinite(fields[metric]).any():
-                ax.plot(time, fields[metric], color=colour, label=label)
+                ax.plot(time, fields[metric], color=colour, linewidth=.75, label=label)
         for axis, value, label in reference.get(metric, ()):
             line = ax.axvline if axis == 'x' else ax.axhline
-            line(value, color='0.4', linestyle=':', label=label)
+            line(value, color='0.4', linestyle=':', linewidth=.75, label=label)
         ax.set(xlabel=xlabel, ylabel=ylabel, xlim=bounds)
-        ax.grid(alpha=.2)
         if metric == 'jain':
             focus_fairness_axis(ax)
-        if ax.get_legend_handles_labels()[0]:
-            ax.legend(ncol=3, fontsize='small')
 
-    rows = len(panels)
-    fig, axes = plt.subplots(rows, 1, figsize=(TRACE_SIZE[0], TRACE_SIZE[1] * rows),
-                             sharex=True, layout='constrained', squeeze=False)
+    fig, axes = panel_figure(plt, len(panels), row_gap=.2, sharex=True)
     for ax, (metric, label) in zip(axes.flat, panels):
         draw(ax, metric, label)
-        single, single_ax = plt.subplots(figsize=TRACE_SIZE, layout='constrained')
+        single, single_ax = plt.subplots(figsize=RTT_SIZE)
         draw(single_ax, metric, label)
-        save_pdf(plt, single, output / f'{prefix}_{metric}', aggregate=False)
-    save_pdf(plt, fig, output / prefix, aggregate=False)
+        top_legend(single_ax)
+        save_pdf(plt, single, output / f'{prefix}_{metric}')
+    for ax in axes.flat:
+        ax.label_outer()
+    top_legend(axes)
+    save_pdf(plt, fig, output / prefix)
 
 
 def mechanism_a_traces(plt, output, value, reports):
@@ -810,7 +781,7 @@ def plot_dynamic_bandwidth(plt, output, root, specs):
         series[controller] = np.arange(len(rates)) + .5, dict(a_mbps=rates[:, 0], aggregate_mbps=rates.sum(axis=1))
     duration = specs[0]['duration']
     changes = [('x', event['down'], None) for event in specs[0]['events']]
-    with plot_style(aggregate=True):
+    with plot_style():
         sweep_plot(plt, output, '1', groups, references, panels=panels)
         trace_panels(plt, output, (CONNECTION_CURVES[0], ('aggregate_mbps', GOODPUT_LABEL)),
                      series, 'bandwidth_change', (0, duration), 'Time (s)',
@@ -849,17 +820,16 @@ def plot_pareto(plt, output, reports):
         traces[controller] = finite_mean(traces[controller])
     line_styles = {'Alpha': '-.', 'Delta': ':', 'OmegaNonEdgeDisjoint': '--'}
     for index, (filename, ylabel) in enumerate(metrics.items()):
-        fig, ax = plt.subplots(figsize=(6, 3.1), layout='constrained')
+        fig, ax = plt.subplots(figsize=RTT_SIZE)
         for controller, averages in traces.items():
             _, _, label, colour = PROTOCOLS[controller]
             ax.stairs(averages[:, index], edges, baseline=None, color=colour,
-                      linestyle=line_styles.get(controller, '-'), label=label)
+                      linewidth=.75, linestyle=line_styles.get(controller, '-'), label=label)
         ax.axvline(join, color='0.4', linestyle=':', linewidth=.8, label='Red adds second path')
         if filename == 'aggregate_goodput':
             ax.axhline(sum(reports[0].spec['capacities']), color='0.4', linestyle='--', linewidth=.8,
                        label='Core capacity bound')
         ax.set(xlabel='Time (s)', ylabel=ylabel, xlim=(0, duration), ylim=(0, None))
-        ax.grid(alpha=.2)
         top_legend(ax)
         save_pdf(plt, fig, output / filename)
 
@@ -885,7 +855,7 @@ def plot(root, specs):
     write_csv(output / 'runs.csv', [report.summary for report in reports])
     for table in ('connections', 'subflows', 'links', 'events', 'event_subflows'):
         write_csv(output / f'{table}.csv', tagged_rows(reports, table))
-    with plot_style(aggregate=True):
+    with plot_style():
         if number == '6':
             plot_pareto(plt, output, reports)
             print(f'Plots and summaries: {output}', flush=True)

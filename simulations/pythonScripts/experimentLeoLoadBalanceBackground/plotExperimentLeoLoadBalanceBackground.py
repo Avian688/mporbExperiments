@@ -11,8 +11,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / 'experimentLeo'))
 
 from analyzeExperimentLeo import HEATMAP_LABELS, connection_goodput, jain_fairness, write_csv
-from experiments import PROTOCOLS
-from plotStyle import plot_style, save_figure
+from plotStyle import COLOURS, MARKERS, RTT_SIZE, panel_figure, plot_style, save_figure, top_legend
 
 
 def window_seconds(intervals):
@@ -113,9 +112,6 @@ def plot_bursts(points, paired_runs, ks, output, goodput_field, *, x_field, x_la
     import numpy as np
 
     visible = [point for point in points if point['window'] == 'bursts' and point['runs_plotted']]
-    colours = {protocol: values[3] for protocol, values in PROTOCOLS.items()}
-    colours.update({'Omega10': '#7851A9', 'OrbSingle': '#333333',
-                    'OLIA': '#CC79A7', 'BALIA': '#8C564B'})
     include_omega10 = any(point['protocol'] == 'Omega10' for point in visible)
     raw_goodput = goodput_field == 'aggregate_goodput_mbps'
     y_label = 'Aggregate goodput (Mbps)' if raw_goodput else 'Normalized Aggregate Goodput'
@@ -154,51 +150,39 @@ def plot_bursts(points, paired_runs, ks, output, goodput_field, *, x_field, x_la
             label = HEATMAP_LABELS.get(protocol, protocol).replace('\n', ' ')
             if protocol == 'Omega' and include_omega10:
                 label = 'Omega 5%'
-            colour = colours[protocol]
+            colour = COLOURS[protocol]
             ellipse = ellipses.get((recorded_k, protocol))
             if ellipse:
                 ax.add_patch(Ellipse((x, y), **ellipse, facecolor=colour, edgecolor=colour,
                                      alpha=.22, linewidth=.8))
-            ax.scatter(x, y, s=48, marker='o', facecolors='none', edgecolors=colour,
-                       linewidths=1.4, label=label, zorder=3)
-        if not ax.collections:
+            ax.plot(x, y, marker=MARKERS[protocol], linestyle='none', color=colour, label=label, zorder=3)
+        if not ax.lines:
             ax.text(.5, .5, 'No usable runs', transform=ax.transAxes, ha='center', va='center')
         ax.set(xlim=(max(0., xlo), xhi), ylim=(max(0., ylo), yhi))
         ax.xaxis.set_major_locator(MaxNLocator(nbins=6))
-        ax.yaxis.set_major_locator(MaxNLocator(nbins=6))
-        ax.grid(alpha=.35)
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
+        ax.set(xlabel=x_label, ylabel=y_label)
 
-    with plot_style(aggregate=True), plt.rc_context({'text.usetex': False}):
+    with plot_style():
         if raw_goodput:
             columns = min(2, len(ks))
             rows = math.ceil(len(ks) / columns)
-            fig, axes = plt.subplots(rows, columns, figsize=(4 * columns, 2.4 * rows + .65),
-                                     squeeze=False, sharex=True, sharey=True)
-            handles_by_label = {}
+            fig, axes = panel_figure(plt, rows, columns, sharex=True, sharey=True)
             for ax, k in zip(axes.flat, ks):
                 draw(ax, k)
                 ax.set_title(f'K={k}')
-                handles, labels = ax.get_legend_handles_labels()
-                handles_by_label.update(zip(labels, handles))
+                ax.tick_params(labelbottom=True, labelleft=True)
             for ax in list(axes.flat)[len(ks):]:
                 ax.set_visible(False)
-            if handles_by_label:
-                fig.legend(handles_by_label.values(), handles_by_label.keys(), loc='upper center',
-                           ncol=min(4, len(handles_by_label)), fontsize=8)
-            fig.supxlabel(x_label)
-            fig.supylabel(y_label)
-            fig.tight_layout(rect=(.02, .02, 1, .90 if handles_by_label else 1))
-            save_figure(fig, output / filename, aggregate=True)
+            top_legend(axes)
+            save_figure(fig, output / filename)
             plt.close(fig)
         else:
             for k in ks:
-                fig, ax = plt.subplots(figsize=(5, 3), layout='constrained')
+                fig, ax = plt.subplots(figsize=RTT_SIZE)
                 draw(ax, k)
-                if ax.collections:
-                    ax.legend(loc='lower center', bbox_to_anchor=(.5, 1.02), ncol=3, fontsize=8)
-                ax.set(xlabel=x_label, ylabel=y_label)
-                fig.suptitle(f'LEO load balance during bursts, K={k}', fontsize=10)
-                save_figure(fig, output / f'{filename}_K{k}', aggregate=True)
+                top_legend(ax)
+                save_figure(fig, output / f'{filename}_K{k}')
                 plt.close(fig)
 
 
@@ -243,17 +227,16 @@ def plot_run(config, output, series, *, burst_windows=((20, 40), (60, 80))):
     output.mkdir(parents=True, exist_ok=True)
 
     with plot_style():
-        fig, (foreground, background) = plt.subplots(2, 1, figsize=(8, 5), sharex=True,
-                                                     layout='constrained')
+        fig, axes = panel_figure(plt, 2, sharex=True)
+        foreground, background = axes.flat
         for axis in (foreground, background):
             for index, (start, end) in enumerate(burst_windows):
                 axis.axvspan(start, end, color='#909090', alpha=.17, linewidth=0,
                              label='Scheduled burst' if axis is background and index == 0 else None)
             axis.set_ylabel('Goodput (Mbps)')
-            axis.grid(axis='y', alpha=.3)
 
-        for axis, roles in ((foreground, (('A', '#0072B2'), ('B', '#009E73'))),
-                            (background, (('Background', '#7851A9'),))):
+        for axis, roles in ((foreground, (('A', '#0C5DA5'), ('B', '#00B945'))),
+                            (background, (('Background', '#845B97'),))):
             missing = []
             for role, colour in roles:
                 threads = list(series.get(role, {}).values())
@@ -262,19 +245,16 @@ def plot_run(config, output, series, *, burst_windows=((20, 40), (60, 80))):
                     rate, complete = connection_goodput(threads, second, second + 1)
                     rates.append(rate if complete and math.isfinite(rate) and rate >= 0 else math.nan)
                 if any(math.isfinite(rate) for rate in rates):
-                    axis.stairs(rates, edges, baseline=None, color=colour, label=role)
+                    axis.stairs(rates, edges, baseline=None, color=colour, linewidth=.75, label=role)
                 else:
                     missing.append(role)
             if missing:
                 axis.text(.01, .9, f"{', '.join(missing)}: no complete goodput intervals",
                           transform=axis.transAxes, va='top', fontsize='small')
-            if axis.get_legend_handles_labels()[0]:
-                axis.legend(loc='upper right', fontsize='small', frameon=False)
             axis.set_ylim(bottom=0)
 
         foreground.set_title('Connections A and B')
         background.set(title='Aggregate background traffic', xlabel='Time (s)', xlim=(0, edges[-1]))
-        label = HEATMAP_LABELS.get(protocol, protocol).replace('\n', ' ')
-        fig.suptitle(f'{label}, K={k}, run {run}')
+        top_legend(axes)
         save_figure(fig, output / 'goodput')
         plt.close(fig)

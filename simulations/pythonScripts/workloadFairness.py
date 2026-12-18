@@ -5,7 +5,8 @@ from itertools import product
 import numpy as np
 
 from evaluation import PROTOCOLS
-from plotEvaluation import R_FAIR_LABEL, save_pdf, top_legend, write_csv
+from plotEvaluation import R_FAIR_LABEL, save_pdf, write_csv
+from plotStyle import MARKERS, RTT_SIZE, errorbar, finish_figure, panel_figure, top_legend
 
 
 def available_core_mbits(spec, start, end):
@@ -21,7 +22,7 @@ def available_core_mbits(spec, start, end):
 
 METRICS = ('r_fair', 'one_minus_r_fair', 'cv', 'relative_p10_pct', 'concurrency', 'core_utilization_pct')
 COUNTS = ('eligible_seconds', 'all_zero_seconds', 'zero_p10_seconds')
-CV_LABEL = 'Goodput coefficient of variation (lower is better)'
+CV_LABEL = 'Goodput CV'
 
 
 def trial_rows(spec, starts, ends, fields, links):
@@ -138,32 +139,28 @@ class FairnessStudy:
             controllers = list(dict.fromkeys(r['controller'] for r in runs))
             for metric, filename, label in (
                     ('cv', 'connection_cv', CV_LABEL),
-                    ('relative_p10_pct', 'connection_relative_p10', 'P10 goodput as % of mean (higher is better)'),
-                    ('concurrency', 'connection_concurrency', 'Mean simultaneously competing downloads')):
+                    ('relative_p10_pct', 'connection_relative_p10', 'P10 goodput (% of mean)'),
+                    ('concurrency', 'connection_concurrency', 'Mean competing downloads')):
                 sweep(plt, folder / filename, points, controllers, values, metric, xlabel, label)
             panels(plt, folder, spec, controllers, values, exact, runs, points, concurrency=True)
             panels(plt, folder, spec, controllers, values, exact, runs, points, concurrency=False)
 
 
 def sweep(plt, path, points, controllers, values, metric, xlabel, ylabel):
-    fig, ax = plt.subplots(figsize=(7, 4), layout='constrained')
+    fig, ax = plt.subplots(figsize=RTT_SIZE)
     for controller in controllers:
         name, colour = PROTOCOLS[controller][2:]
         lookup = {p['value']: p for p in points if p['controller'] == controller}
         means = [lookup.get(v, {}).get(metric, np.nan) for v in values]
-        ax.plot(values, means, 'o-', color=colour, label=name, markersize=4)
-        errors = [(v, p[metric], p[metric + '_trial_sd']) for v, p in lookup.items()
-                  if np.isfinite(p[metric + '_trial_sd'])]
-        if errors:
-            x, y, sd = zip(*errors)
-            ax.errorbar(x, y, yerr=sd, fmt='none', ecolor=colour, capsize=2)
+        errors = [lookup.get(v, {}).get(metric + '_trial_sd', np.nan) for v in values]
+        errorbar(ax, values, means, errors, color=colour, marker=MARKERS[controller], label=name)
     ax.set(xlabel=xlabel, ylabel=ylabel, xticks=values)
-    ax.grid(alpha=.2)
+    ax.xaxis.minorticks_off()
     top_legend(ax)
     save_pdf(plt, fig, path)
 
 
-def plot_exact(ax, rows, colour):
+def plot_exact(ax, rows, colour, marker):
     # Never interpolate over a gap or imply trial spread for a singleton.
     for sparse in (False, True):
         subset = [r for r in rows if r['contributing_trials'] and r['sparse'] == sparse]
@@ -175,9 +172,10 @@ def plot_exact(ax, rows, colour):
         ok = np.isfinite(sd)
         if ok.any():
             ax.errorbar(np.asarray(x)[ok], np.asarray(y)[ok], yerr=sd[ok], fmt='none',
-                        ecolor=colour, alpha=.45, elinewidth=.65)
-        ax.scatter(x, y, s=11, edgecolors=colour, facecolors='none' if sparse else colour,
-                   linewidths=.65, alpha=.8)
+                        ecolor=colour, alpha=.5, elinewidth=.75)
+        ax.plot(x, y, color=colour, marker=marker, markersize=3, linestyle='none',
+                markerfacecolor='none' if sparse else colour, markeredgewidth=.65,
+                alpha=.35 if sparse else .9)  # OLIA and BALIA markers have no face to open.
 
 
 def panels(plt, folder, spec, controllers, values, exact, runs, points, *, concurrency):
@@ -190,7 +188,7 @@ def panels(plt, folder, spec, controllers, values, exact, runs, points, *, concu
     if concurrency and by_k and 1 in values and len(values) > 1:
         pages = [[1], [v for v in values if v != 1]]
     filename = 'connection_r_fair_by_concurrency' if concurrency else 'connection_cv_vs_utilization'
-    handles = [Line2D([], [], marker='o', linestyle='none', color=PROTOCOLS[c][3],
+    handles = [Line2D([], [], marker=MARKERS[c], linestyle='none', color=PROTOCOLS[c][3],
                       label=PROTOCOLS[c][2]) for c in controllers]
     data = defaultdict(list)
     for row in exact if concurrency else runs:
@@ -200,34 +198,31 @@ def panels(plt, folder, spec, controllers, values, exact, runs, points, *, concu
         for page in pages:
             cols = min(2, len(page))
             height = (len(page) + cols - 1) // cols
-            fig, axes = plt.subplots(height, cols, figsize=(10, 3 * height + 1.6), squeeze=False,
-                                     sharey=True, layout='constrained')
+            fig, axes = panel_figure(plt, height, cols, sharey=True)
             for ax, value in zip(axes.flat, page):
                 for controller in controllers:
                     rows = data[value, controller]
                     colour = PROTOCOLS[controller][3]
                     if concurrency:
-                        plot_exact(ax, rows, colour)
+                        plot_exact(ax, rows, colour, MARKERS[controller])
                     elif any(r['eligible_seconds'] for r in rows):
-                        ax.scatter([r['core_utilization_pct'] for r in rows], [r['cv'] for r in rows],
-                                   s=15, color=colour, alpha=.45)
+                        ax.plot([r['core_utilization_pct'] for r in rows], [r['cv'] for r in rows],
+                                marker=MARKERS[controller], markersize=2.5, linestyle='none', color=colour, alpha=.45)
                         point = means[value, controller]
-                        ax.scatter(point['core_utilization_pct'], point['cv'], marker='D', s=48,
-                                   color=colour, edgecolors='black', linewidths=.5)
+                        ax.plot(point['core_utilization_pct'], point['cv'], marker=MARKERS[controller],
+                                markersize=5, linestyle='none', color=colour)
                 if concurrency:
                     ax.xaxis.set_major_locator(MaxNLocator(integer=True))
                 title = f'K = {value}' if by_k else f'Link 1 = {value} Mb/s'
                 ax.set_title(title)
-                ax.grid(alpha=.2)
+                ax.set(xlabel='Competing downloads' if concurrency else 'Forward core utilisation (%)',
+                       ylabel=R_FAIR_LABEL if concurrency else CV_LABEL)
+                ax.tick_params(labelleft=True)
                 if not ax.has_data():
                     ax.text(.5, .5, 'No eligible seconds', transform=ax.transAxes, ha='center')
             for ax in list(axes.flat)[len(page):]:
                 ax.remove()
-            fig.supxlabel('Simultaneously competing downloads' if concurrency else 'Forward core utilisation (%)')
-            fig.supylabel('Mean per-second ' + R_FAIR_LABEL if concurrency else CV_LABEL)
-            note = ('Open markers indicate fewer than 5 seconds or fewer than 2 trials. Bars show trial SD.'
-                    if concurrency else 'Circles show individual trials. Diamonds show equally weighted protocol means.')
-            fig.suptitle(note, fontsize=10)
-            fig.legend(handles=handles, loc='lower center', bbox_to_anchor=(.5, 1.01), ncol=4, fontsize=9)
-            pdf.savefig(fig, bbox_inches='tight')
+            top_legend(fig.axes, handles)
+            finish_figure(fig)
+            pdf.savefig(fig, bbox_inches='tight', pad_inches=.02)
             plt.close(fig)

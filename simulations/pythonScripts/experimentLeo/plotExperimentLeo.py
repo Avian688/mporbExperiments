@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import leo
 from analyzeExperimentLeo import write_csv
-from plotStyle import TRACE_SIZE, plot_style, save_figure
+from plotStyle import RTT_SIZE, finish_figure, panel_figure, plot_style, save_figure, top_legend
 from terminalVectors import (CsvVectors, RATES, RECEIVER_METRICS, applicable, pair_vectors,
                              prepare_curve, sample_series, terminal_folder)
 
@@ -21,13 +21,10 @@ LABELS = {
     'metaReinjectedBytes': ('Cumulative meta-level reinjected bytes',1),
     'numRtos': ('Cumulative RTO count',1),
 }
-TITLES = dict(goodput='Goodput',rtt='RTT',cwnd='CWND',U='Congestion U',
-    holBlockedBytes='HoL Blocking',throughput='Throughput',retransmissionRate='Retransmission Rate',
-    mbytesInFlight='Bytes In-Flight',metaReinjectedBytes='Reinjected Bytes',numRtos='Retransmission timeouts')
 PATH_STYLES = ('-', '--', '-.', ':', (0, (5, 1, 1, 1)), (0, (3, 1, 1, 1, 1, 1)))
 
 
-def draw_metric(ax, curves, metric, horizon, terminal_colors=None, legend_columns=1, compact_legend=False):
+def draw_metric(ax, curves, metric, horizon, terminal_colors=None):
     """One terminal and one metric, shared by standalone and combined figures."""
     from matplotlib.ticker import MaxNLocator
     import numpy as np
@@ -56,14 +53,14 @@ def draw_metric(ax, curves, metric, horizon, terminal_colors=None, legend_column
                 style['color'] = '.4'
         if metric == 'rtt':
             ax.plot(data[:,0],data[:,1]*LABELS[metric][1],linestyle='none',
-                    marker='.',markersize=1.8,label=label,**style)
+                    marker='.',markersize=1,label=label,**style)
         else:
             ax.step(data[:,0],data[:,1]*LABELS[metric][1],
-                    where='pre' if metric in RATES else 'post',label=label,**style)
+                    where='pre' if metric in RATES else 'post',linewidth=.75,label=label,**style)
         plotted += 1
     if plotted:
-        legend_args = {}
-        if compact_legend:
+        handles = None
+        if terminal_colors is not None:
             from matplotlib.lines import Line2D
             handles = [Line2D([],[],color=f'C{color%10}',label=label)
                        for label,color in terminal_handles.items()]
@@ -71,9 +68,7 @@ def draw_metric(ax, curves, metric, horizon, terminal_colors=None, legend_column
                 handles += [Line2D([],[],color='.4',
                     linestyle=PATH_STYLES[(rank - 1) % len(PATH_STYLES)],label=f'Path {rank}')
                     for rank in sorted(ranks)]
-            legend_args['handles'] = handles
-        ax.legend(fontsize=6.5 if terminal_colors is not None else 8,
-                  loc='upper left',ncol=legend_columns,**legend_args)
+        top_legend(ax,handles)
     else:
         ax.text(.5,.5,'No recorded samples',ha='center',va='center',transform=ax.transAxes)
     ax.set_xlim(0,horizon)
@@ -83,27 +78,22 @@ def draw_metric(ax, curves, metric, horizon, terminal_colors=None, legend_column
         ax.yaxis.set_major_locator(MaxNLocator(integer=True))
     ax.set_xlabel('Time (s)')
     ax.set_ylabel(LABELS[metric][0])
-    ax.grid(True,alpha=.35)
 
 
-def save_combined(prepared, title, path, horizon, terminal_colors=None):
+def save_combined(prepared, path, horizon, terminal_colors=None):
     import matplotlib.pyplot as plt
     if not prepared:
         path.unlink(missing_ok=True)
         return False
     with plot_style():
         rows = (len(prepared)+1)//2
-        fig, axes = plt.subplots(rows,2,figsize=(17,4*rows),squeeze=False)
+        fig, axes = panel_figure(plt,rows,2,row_gap=.95)
         for ax,(metric,curves) in zip(axes.flat,prepared):
-            draw_metric(ax,curves,metric,horizon,terminal_colors,
-                        legend_columns=2 if terminal_colors is not None else 1,
-                        compact_legend=terminal_colors is not None)
-            ax.set_title(TITLES[metric])
+            draw_metric(ax,curves,metric,horizon,terminal_colors)
         for ax in list(axes.flat)[len(prepared):]:
             ax.set_visible(False)
-        fig.suptitle(title)
-        fig.tight_layout(rect=[0,0,1,1-.045/rows])
-        fig.savefig(path)
+        finish_figure(fig)
+        fig.savefig(path,bbox_inches='tight',pad_inches=.02)
         plt.close(fig)
     return True
 
@@ -116,8 +106,6 @@ def plot_run(job):
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     vectors = CsvVectors(source,config)
-    protocol = config['protocol']
-    protocol_label = leo.PROTOCOLS[protocol][2] if protocol in leo.PROTOCOLS else protocol
     output_dir = Path(output_root) / leo.run_subdir(config)
     output_dir.mkdir(parents=True,exist_ok=True)
     records, outputs = [], []
@@ -132,8 +120,6 @@ def plot_run(job):
             terminal = pair[side]
             terminal_dir = output_dir / terminal_folder(pair,receiver)
             terminal_dir.mkdir(exist_ok=True)
-            title = (f'{pair[side+"_city"]} (UT{terminal}, {"receiver" if receiver else "sender"}) - '
-                     f'{protocol_label}, K={config["k"]}, Run {config["run"]}')
             prepared = []
             for metric in metrics:
                 if (metric in RECEIVER_METRICS) != receiver:
@@ -164,21 +150,17 @@ def plot_run(job):
                     terminal_colors[comparison_label] = terminal_index
                 prepared.append((metric,curves))
                 with plot_style():
-                    fig, ax = plt.subplots(figsize=TRACE_SIZE)
+                    fig, ax = plt.subplots(figsize=RTT_SIZE)
                     draw_metric(ax,curves,metric,config['sim_time'])
-                    ax.set_title(f'{TITLES[metric]} - {title}')
-                    fig.tight_layout()
                     save_figure(fig,output)
                     plt.close(fig)
                 outputs += [str(output.with_suffix(s)) for s in ('.png','.pdf')]
                 figure_count += 1
             combined = terminal_dir/'combined.pdf'
-            if save_combined(prepared,title,combined,config['sim_time']):
+            if save_combined(prepared,combined,config['sim_time']):
                 outputs.append(str(combined))
     aggregate = output_dir/'aggregate'
     aggregate.mkdir(exist_ok=True)
-    title = (f'All user terminals - {protocol_label}, '
-             f'K={config["k"]}, Run {config["run"]}')
     prepared = []
     for metric,curves in comparisons.items():
         output = aggregate/metric
@@ -188,14 +170,12 @@ def plot_run(job):
             continue
         prepared.append((metric,curves))
         with plot_style():
-            fig, ax = plt.subplots(figsize=TRACE_SIZE)
-            draw_metric(ax,curves,metric,config['sim_time'],terminal_colors,legend_columns=5)
-            ax.set_title(f'{TITLES[metric]} - {title}')
-            fig.tight_layout()
+            fig, ax = plt.subplots(figsize=RTT_SIZE)
+            draw_metric(ax,curves,metric,config['sim_time'],terminal_colors)
             save_figure(fig,output)
             plt.close(fig)
         outputs += [str(output.with_suffix(s)) for s in ('.png','.pdf')]
-    if save_combined(prepared,title,aggregate/'combined.pdf',config['sim_time'],terminal_colors):
+    if save_combined(prepared,aggregate/'combined.pdf',config['sim_time'],terminal_colors):
         outputs.append(str(aggregate/'combined.pdf'))
     write_csv(output_dir/'vectors.csv',records)
     (output_dir/'plots.json').write_text(json.dumps(dict(config=config,

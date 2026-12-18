@@ -10,6 +10,7 @@ from runExperimentWorkload import (
     DURATION, DEFAULT_WORKLOAD_SEED, DIAGNOSTIC_ONLY_PROTOCOLS, PROTOCOLS,
     SUBFLOW_COUNTS, case_name, scenario_folder,
 )
+from plotStyle import COLOURS, MARKERS, RTT_SIZE, errorbar, panel_figure, plot_style, save_figure, top_legend
 from workloadTopology import DEFAULT_LAYOUT, LAYOUT_NAMES, get_layout
 
 
@@ -18,7 +19,6 @@ LONG_MIN = 1_000_000
 LARGE_MIN = 10_000_000
 GOODPUT_BANDS = ((LONG_MIN, 'Over 1 MB to 10 MB'), (LARGE_MIN, 'Over 10 MB'))
 GOODPUT_PERCENTILES = ((50, 'Median', '-'), (10, 'P10', ':'))
-MARKERS = ('o', 's', '^', 'D', 'v')
 OMEGA_COMPARISON = ('Omega', 'OrbUncoupled')
 PLOT_PROTOCOLS = {**PROTOCOLS, **DIAGNOSTIC_ONLY_PROTOCOLS}
 CASES = tuple((controller, k) for controller in PROTOCOLS
@@ -160,37 +160,37 @@ def average_metrics(by_seed):
 
 def plot_k_series(ax, values, scale=1, spread=None, *, linestyle='-', single_linestyle='--'):
     handles = {}
-    for index, (controller, (_, _, label)) in enumerate(PROTOCOLS.items()):
+    for controller, (_, _, label) in PROTOCOLS.items():
         if controller == 'OrbSingle':
             if (controller, 1) in values:
                 if spread is not None:
                     low, high = spread[controller, 1]
-                    ax.axhspan(low * scale, high * scale, color='0.3', alpha=0.12)
-                handles[controller] = ax.axhline(values[controller, 1] * scale, color='0.3',
-                                                 linestyle=single_linestyle, label=label)
+                    ax.axhspan(low * scale, high * scale, color=COLOURS[controller], alpha=.12, linewidth=0)
+                handles[controller] = ax.axhline(values[controller, 1] * scale, color=COLOURS[controller],
+                                                 linewidth=.75, linestyle=single_linestyle, label=label)
             continue
         points = [values.get((controller, k), math.nan) * scale for k in SUBFLOW_COUNTS]
         if any(math.isfinite(point) for point in points):
-            handles[controller], = ax.plot(SUBFLOW_COUNTS, points, label=label, color=f'C{index}',
-                                           marker=MARKERS[index], linestyle=linestyle)
+            limits = [spread.get((controller, k), (math.nan, math.nan)) if spread is not None else (point, point)
+                      for k, point in zip(SUBFLOW_COUNTS, points)]
             if spread is not None:
-                ks = [k for k in SUBFLOW_COUNTS if (controller, k) in values]
-                means = [values[controller, k] for k in ks]
-                limits = [spread[controller, k] for k in ks]
-                ax.errorbar(ks, [mean * scale for mean in means],
-                            yerr=([(mean - low) * scale for mean, (low, _) in zip(means, limits)],
-                                  [(high - mean) * scale for mean, (_, high) in zip(means, limits)]),
-                            fmt='none', ecolor=f'C{index}', capsize=3)
+                limits = [(low * scale, high * scale) for low, high in limits]
+            errors = ([point - low for point, (low, _) in zip(points, limits)],
+                      [high - point for point, (_, high) in zip(points, limits)])
+            style = dict(color=COLOURS[controller], marker=MARKERS[controller], label=label, linestyle=linestyle)
+            if spread is None:
+                handles[controller], = ax.plot(SUBFLOW_COUNTS, points, linewidth=.3, **style)
+            else:
+                handles[controller] = errorbar(ax, SUBFLOW_COUNTS, points, errors, **style).lines[0]
     return handles
 
 
-def draw_curves(ax, values, title, ylabel, scale=1, spread=None):
-    ax.set(title=title, xlabel='Requested subflows (K)', ylabel=ylabel, xticks=SUBFLOW_COUNTS)
-    ax.grid(axis='y', alpha=0.25)
+def draw_curves(ax, values, ylabel, scale=1, spread=None):
+    ax.set(xlabel='Requested subflows (K)', ylabel=ylabel, xticks=SUBFLOW_COUNTS)
+    ax.xaxis.minorticks_off()
     plot_k_series(ax, values, scale, spread)
     if values:
         ax.set_ylim(bottom=0)
-        ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.19), ncol=3, frameon=False)
     else:
         message = ('No data for all selected seeds' if spread is not None
                    else 'No completed flows in this size range')
@@ -198,37 +198,36 @@ def draw_curves(ax, values, title, ylabel, scale=1, spread=None):
         ax.set_yticks([])
 
 
-def save_figure(plt, fig, path):
-    fig.savefig(path)
+def save(plt, fig, path):
+    save_figure(fig, path, formats=('pdf',))
     plt.close(fig)
     print(f'Saved {path}')
 
 
-def draw(plt, path, values, title, ylabel, scale=1, spread=None):
-    fig, ax = plt.subplots(figsize=(7.2, 4.4), layout='constrained')
-    draw_curves(ax, values, title, ylabel, scale, spread)
-    save_figure(plt, fig, path)
+def draw(plt, path, values, ylabel, scale=1, spread=None):
+    fig, ax = plt.subplots(figsize=RTT_SIZE)
+    draw_curves(ax, values, ylabel, scale, spread)
+    top_legend(ax)
+    save(plt, fig, path)
 
 
-def draw_short_tail(plt, path, metrics, workload_label, spreads):
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4.6), layout='constrained')
-    fig.suptitle(f'Short-flow completion time (≤100 kB)\n{workload_label}')
-    for ax, percentile in zip(axes, (95, 99)):
+def draw_short_tail(plt, path, metrics, spreads):
+    fig, axes = panel_figure(plt, 1, 2)
+    for ax, percentile in zip(axes.flat, (95, 99)):
         metric = f'short_p{percentile}'
-        draw_curves(ax, metrics[metric], f'P{percentile} FCT', 'FCT (ms)', 1000, spreads.get(metric))
-    save_figure(plt, fig, path)
+        draw_curves(ax, metrics[metric], f'P{percentile} FCT (ms)', 1000, spreads.get(metric))
+    top_legend(axes)
+    save(plt, fig, path)
 
 
-def draw_goodput_bands(plt, path, metrics, workload_label, spreads):
+def draw_goodput_bands(plt, path, metrics, spreads):
     from matplotlib.lines import Line2D
 
-    fig, axes = plt.subplots(1, 2, figsize=(9.5, 4.4))
-    fig.subplots_adjust(left=.085, right=.98, bottom=.30, top=.78, wspace=.30)
-    fig.suptitle(f'Goodput of completed downloads\n{workload_label}')
+    fig, axes = panel_figure(plt, 1, 2)
     controllers = {}
-    for ax, (lower, title) in zip(axes, GOODPUT_BANDS):
+    for ax, (lower, title) in zip(axes.flat, GOODPUT_BANDS):
         ax.set(title=title, xlabel='Requested subflows (K)', ylabel='Goodput (Mb/s)', xticks=SUBFLOW_COUNTS)
-        ax.grid(axis='y', alpha=.25)
+        ax.xaxis.minorticks_off()
         panel = {}
         for percentile, _, style in GOODPUT_PERCENTILES:
             key = f'goodput_{lower}_p{percentile}'
@@ -243,33 +242,28 @@ def draw_goodput_bands(plt, path, metrics, workload_label, spreads):
         controllers.update(panel)
 
     if controllers:
-        controller_keys = [Line2D([], [], color=controllers[name].get_color(),
-                                  marker=controllers[name].get_marker(), linestyle='none',
-                                  label=PROTOCOLS[name][2]) if name != 'OrbSingle'
-                           else Line2D([], [], color='0.3', linestyle='--', label=PROTOCOLS[name][2])
-                           for name in PROTOCOLS if name in controllers]
-        statistic_keys = [Line2D([], [], color='0.2', linestyle=style, label=label)
-                          for _, label, style in GOODPUT_PERCENTILES]
-        fig.legend(handles=controller_keys, loc='lower center', bbox_to_anchor=(.5, .09),
-                   ncol=min(3, len(controller_keys)), frameon=False)
-        fig.legend(handles=statistic_keys, loc='lower center', bbox_to_anchor=(.5, .01), ncol=2, frameon=False)
-    save_figure(plt, fig, path)
+        handles = [Line2D([], [], color=COLOURS[name], marker=MARKERS[name], linestyle='none', label=PROTOCOLS[name][2])
+                   if name != 'OrbSingle' else
+                   Line2D([], [], color=COLOURS[name], linestyle='--', linewidth=.75, label=PROTOCOLS[name][2])
+                   for name in PROTOCOLS if name in controllers]
+        handles += [Line2D([], [], color='0.2', linestyle=style, linewidth=.75, label=label)
+                    for _, label, style in GOODPUT_PERCENTILES]
+        top_legend(axes, handles)
+    save(plt, fig, path)
 
 
-def draw_workload(plt, output, metrics, workload_label, spreads=None):
+def draw_workload(plt, output, metrics, spreads=None):
     output.mkdir(parents=True, exist_ok=True)
     spreads = spreads or {}
-    subtitle = f'\n{workload_label}' if spreads else ''
-    draw(plt, output / 'short_flow_fct.pdf', metrics['short_mean'],
-         f'Short-flow completion time (≤100 kB){subtitle}', 'Mean FCT (ms)', 1000, spreads.get('short_mean'))
-    draw_goodput_bands(plt, output / 'long_flow_goodput.pdf', metrics, workload_label, spreads)
-    draw_short_tail(plt, output / 'short_flow_fct_tail.pdf', metrics, workload_label, spreads)
-    draw(plt, output / 'large_flow_fct_p95.pdf', metrics['large_p95'],
-         f'Large-flow completion time (>10 MB)\n{workload_label}', 'P95 FCT (s)', spread=spreads.get('large_p95'))
+    with plot_style():
+        draw(plt, output / 'short_flow_fct.pdf', metrics['short_mean'], 'Mean FCT (ms)', 1000, spreads.get('short_mean'))
+        draw_goodput_bands(plt, output / 'long_flow_goodput.pdf', metrics, spreads)
+        draw_short_tail(plt, output / 'short_flow_fct_tail.pdf', metrics, spreads)
+        draw(plt, output / 'large_flow_fct_p95.pdf', metrics['large_p95'], 'P95 FCT (s)', spread=spreads.get('large_p95'))
 
 
-def draw_workload_comparisons(plt, output, metrics, workload_label, spreads=None):
-    draw_workload(plt, output, metrics, workload_label, spreads)
+def draw_workload_comparisons(plt, output, metrics, spreads=None):
+    draw_workload(plt, output, metrics, spreads)
 
     def comparison_only(series):
         return {
@@ -278,7 +272,7 @@ def draw_workload_comparisons(plt, output, metrics, workload_label, spreads=None
         }
 
     draw_workload(plt, output / 'omega_vs_uncoupled', comparison_only(metrics),
-                  workload_label, comparison_only(spreads or {}))
+                  comparison_only(spreads or {}))
 
 
 def main():
@@ -311,17 +305,13 @@ def main():
             individual_seed = available[0]
     individual_results, individual_scenario = read_results(folder, individual_seed, layout.name)
     individual_metrics = run_metrics(individual_results, individual_seed)
-    offered = individual_scenario['offered_mbps']
-    if offered is None:
-        offered = offered_mbps
 
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
 
     output = args.output_dir or layout.plots / scenario / f'seed{individual_seed}'
-    draw_workload_comparisons(plt, output, individual_metrics,
-                              f'{offered:g} Mb/s offered load · Workload seed {individual_seed}')
+    draw_workload_comparisons(plt, output, individual_metrics)
 
     if len(seeds) < 2:
         print('Averaged plots require at least two saved workload seeds.')
@@ -343,10 +333,7 @@ def main():
 
     averages, spreads = average_metrics(by_seed)
     mean_output = args.output_dir / 'averaged' if args.output_dir else layout.plots / scenario / 'averaged'
-    offered = next(iter(scenarios['offered_mbps']), offered_mbps)
-    seed_label = ', '.join(map(str, seeds))
-    draw_workload_comparisons(plt, mean_output, averages,
-                              f'{offered:g} Mb/s offered load · Seeds {seed_label} (mean and min–max)', spreads)
+    draw_workload_comparisons(plt, mean_output, averages, spreads)
 
 
 if __name__ == '__main__':

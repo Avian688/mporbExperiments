@@ -343,8 +343,7 @@ def plot_fairness_efficiency(configs, ks, protocols, output):
     from matplotlib.patches import Ellipse
     from matplotlib.ticker import MaxNLocator
     import numpy as np
-    from experiments import PROTOCOLS as terrestrial_protocols
-    from plotStyle import plot_style, save_figure
+    from plotStyle import COLOURS, MARKERS, RTT_SIZE, plot_style, save_figure, top_legend
 
     points, paired_runs = fairness_efficiency(configs, ks, protocols)
     for point in points:
@@ -368,11 +367,9 @@ def plot_fairness_efficiency(configs, ks, protocols, output):
             sx, sy = np.sqrt(np.diag(covariance))
         xmin, xmax = min(xmin, x - sx - .01), max(xmax, x + sx + .01)
         ymin, ymax = min(ymin, y - sy - .03), max(ymax, y + sy + .025)
-    colours = {protocol: values[3] for protocol, values in terrestrial_protocols.items()}
-    colours.update({leo.OMEGA_10: '#7851A9', 'OrbSingle': '#333333'})
     for k in ks:
-        with plot_style(aggregate=True), plt.rc_context({'text.usetex': False}):
-            fig, ax = plt.subplots(figsize=(5, 3), layout='constrained')
+        with plot_style():
+            fig, ax = plt.subplots(figsize=RTT_SIZE)
             for point in visible:
                 if point['k'] != k:
                     continue
@@ -381,7 +378,7 @@ def plot_fairness_efficiency(configs, ks, protocols, output):
                 if protocol == 'Omega' and leo.OMEGA_10 in protocols:
                     label = 'Omega 5%'
                 x, y = point['mean_per_second_jain'], point['normalized_goodput']
-                colour = colours[protocol]
+                colour = COLOURS[protocol]
                 covariance = covariance_by_case.get((k, protocol))
                 if covariance is not None:
                     variances, axes = np.linalg.eigh(covariance)
@@ -389,19 +386,15 @@ def plot_fairness_efficiency(configs, ks, protocols, output):
                     angle = math.degrees(math.atan2(axes[1, 1], axes[0, 1]))
                     ax.add_patch(Ellipse((x, y), width, height, angle=angle,
                                          facecolor=colour, edgecolor=colour, alpha=.22, linewidth=.8))
-                ax.scatter(x, y, s=48, marker='o', facecolors='none', edgecolors=colour,
-                           linewidths=1.4, label=label, zorder=3)
-            if ax.collections:
-                ax.legend(loc='lower center', bbox_to_anchor=(.5, 1.02), ncol=3, fontsize=8)
-            else:
+                ax.plot(x, y, marker=MARKERS[protocol], linestyle='none', color=colour, label=label, zorder=3)
+            if not ax.lines:
                 ax.text(.5, .5, 'No usable runs', transform=ax.transAxes, ha='center', va='center')
             ax.set(xlabel='Mean 1 s Jain Fairness', ylabel='Normalized Aggregate Goodput',
                    xlim=(max(0., xmin), xmax), ylim=(max(0., ymin), ymax))
             ax.xaxis.set_major_locator(MaxNLocator(nbins=6))
-            ax.yaxis.set_major_locator(MaxNLocator(nbins=6))
-            ax.grid(alpha=.35)
-            fig.suptitle(f'LEO load balance, K={k}', fontsize=10)
-            save_figure(fig, output / f'fairness_efficiency_K{k}', aggregate=True)
+            ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
+            top_legend(ax)
+            save_figure(fig, output / f'fairness_efficiency_K{k}')
             plt.close(fig)
 
 
@@ -430,7 +423,7 @@ def plot(configs, *, fairness_efficiency_only=False):
     from matplotlib.colors import LinearSegmentedColormap
     from matplotlib.ticker import FormatStrFormatter
     import numpy as np
-    from plotStyle import plot_style, save_figure
+    from plotStyle import latex_text, plot_style, save_figure
 
     cells = aggregate(rows, ks, protocols)
     write_csv(output / 'runs.csv', rows)
@@ -455,8 +448,7 @@ def plot(configs, *, fairness_efficiency_only=False):
             colours = annotations.copy()
             if name=='delay' and not math.isfinite(baseline):
                 colours[:] = np.nan
-            with plot_style(aggregate=True), plt.rc_context({'text.usetex':False,'font.family':'serif',
-                    'font.weight':'bold','axes.labelweight':'bold','axes.titleweight':'bold','font.size':8}):
+            with plot_style():
                 fig, ax = plt.subplots(figsize=(7.3 if variant else 6.6,3.1),layout='constrained')
                 palette = ['green','yellow','red'] if name=='delay' else ['red','yellow','green']
                 cmap = LinearSegmentedColormap.from_list(name,palette).with_extremes(bad='#e6e6e6')
@@ -471,20 +463,19 @@ def plot(configs, *, fairness_efficiency_only=False):
                         incomplete = name=='goodput' and not cell['goodput_complete']
                         if math.isfinite(value) and incomplete:
                             label += '*'
-                        ax.text(j,i,label,ha='center',va='center',color='black',fontsize=8.5)
-                labels = ['Omega 5%' if variant and p == 'Omega' else HEATMAP_LABELS[p] for p in protocols]
-                ax.set_xticks(range(len(protocols)), labels, fontsize=8)
+                        ax.text(j,i,label,ha='center',va='center',color='black',fontsize='small')
+                labels = [latex_text('Omega 5%' if variant and p == 'Omega' else HEATMAP_LABELS[p]) for p in protocols]
+                ax.set_xticks(range(len(protocols)), labels, fontsize='small')
                 ax.set_yticks(range(len(leo.PAIRS)),
-                    [p['source_city']+' to '+p['destination_city'] for p in leo.PAIRS],fontsize=8)
+                    [p['source_city']+' to '+p['destination_city'] for p in leo.PAIRS],fontsize='small')
                 ax.tick_params(which='both', bottom=False, top=False, left=False, right=False)
-                ax.set_title(f'{"RTT" if name=="delay" else "Goodput"}, K={k}',fontsize=10)
                 if name!='delay' or math.isfinite(baseline):
                     colorbar = fig.colorbar(image,ax=ax,label='RTT (ms)' if name=='delay' else 'Goodput (Mbps)',pad=.025)
                     ticks = np.linspace(delay_min,delay_max,3) if name=='delay' else [0,50,100]
                     colorbar.set_ticks(ticks)
                     colorbar.ax.yaxis.set_major_formatter(FormatStrFormatter('%.1f' if name=='delay' else '%.0f'))
-                    colorbar.ax.tick_params(labelsize=8)
-                save_figure(fig, output / f'{name}_K{k}', aggregate=True)
+                    colorbar.ax.tick_params(labelsize='small')
+                save_figure(fig, output / f'{name}_K{k}')
                 plt.close(fig)
     return cells
 
