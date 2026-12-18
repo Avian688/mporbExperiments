@@ -82,6 +82,20 @@ RTT for the same pair-seconds where the Kth path exists. That set shrinks as K
 grows, so the gap between the lines is the cost of the Kth path.
 `regional_availability.csv` and `regional_rank_rtt.csv` contain the underlying
 summaries for all groups, including RTT overhead variance in ms².
+`regional_rtt_overhead_fibre.pdf` adds dotted lines for the great-circle fibre
+RTT at two thirds of c over the same pair-seconds. `regional_rank_rtt.csv`
+holds it as `mean_fibre_rtt_ms`.
+
+`regional_rtt_cdf.pdf` is sized to span two paper columns. It has one panel
+each for the 2nd to 5th paths. Each selected group's CDF shows that path's
+extra RTT as a percentage of the same pair's shortest path at the same instant.
+It uses pair-seconds with the two terminals on different satellites. A curve
+levels off at the share of those pair-seconds in which the path exists, and the
+x axis stops at 200%. `regional_rtt_cdf_quantiles.csv` lists 1% quantiles and
+availability for each path, plus the shortest-path RTT in ms.
+`path_rtt_Boston_London_600s.pdf` shows the RTT of each of the ten
+Boston–London paths over the first 600 s, and `path_rtt_Boston_London_6000s.pdf`
+covers the full run. `path_rtt_Boston_London.csv` holds the series.
 
 Use `--step plot` to regenerate the figures, `--step generate` to inspect
 the inputs, or `--duration 17` to exercise the first handover in a short run.

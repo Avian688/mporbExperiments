@@ -19,6 +19,14 @@ RTT_BUDGET_MS = 20
 COMPLETE_PATH_COUNT = 10
 # Light in fibre travels at about two thirds of its speed in vacuum.
 FIBRE_KM_PER_MS = 299.792458 * 2 / 3
+INTERNET_RTT = Path(__file__).resolve().parent / 'internetRtt' / 'internet_rtt.csv'
+REFERENCE_LINES = {'fibre': ('mean_fibre_rtt_ms', 'Great-circle fibre'),
+                   'internet': ('mean_internet_rtt_ms', 'Internet')}
+CDF_RANKS = {2: '2nd path', 3: '3rd path', 4: '4th path', 5: '5th path'}
+EXTRA_RTT_LIMIT_PCT = 200
+# Boston–London is a LEO workload pair and the sampled pair nearest OrbCC's New York–London.
+EXAMPLE_PAIRS = (('Boston', 'London'),)
+EXAMPLE_WINDOWS_S = (600, 6000)
 STATES = {'offline': 0, 'unreachable': 1, 'direct': 2, 'core': 3}
 STYLES = (('#0C5DA5', 'x'), ('#00B945', 's'), ('#FF9500', 'h'))
 REGION_BY_SITE_REGION = {
@@ -168,6 +176,37 @@ def regional_groups(root, site_count, sources, destinations):
     return groups
 
 
+def load_internet_rtts(pairs, path=INTERNET_RTT):
+    """Measured Internet RTT for each pair, NaN where a pair was not measured."""
+    if not path.exists():
+        return None
+    with path.open(encoding='utf-8', newline='') as source:
+        measured = {(row['source'], row['destination']): float(row['internet_rtt_ms'])
+                    for row in csv.DictReader(source) if row['internet_rtt_ms']}
+    return np.array([measured.get((row['source'], row['destination']), np.nan) for row in pairs])
+
+
+def reference_rtt_rows(regions, ranks, overhead, shortest_rtts, reference, column):
+    """Mean Kth path and shortest path RTT against a per-pair reference RTT, over the pairs that have one."""
+    rows = []
+    for label, mask in regions.items():
+        mask = mask & np.isfinite(reference)
+        if not mask.any():
+            continue
+        group_reference = np.broadcast_to(reference[mask], shortest_rtts[:, mask].shape)
+        for rank in ranks:
+            values = overhead[:, mask, rank - 1]
+            available = np.isfinite(values)
+            shortest = shortest_rtts[:, mask][available]
+            rank_rtt = shortest + values[available]
+            rows.append({'group': label, 'rank': rank, 'pairs': int(mask.sum()), 'samples': rank_rtt.size,
+                         'mean_shortest_rtt_ms': shortest.mean() if shortest.size else np.nan,
+                         'mean_rank_rtt_ms': rank_rtt.mean() if rank_rtt.size else np.nan,
+                         'rank_rtt_sd_ms': rank_rtt.std() if rank_rtt.size else np.nan,
+                         column: group_reference[available].mean() if shortest.size else np.nan})
+    return rows
+
+
 def study_summary(root, output):
     study = json.loads((root / 'study.json').read_text(encoding='utf-8'))
     with (root / 'pairs.csv').open(encoding='utf-8', newline='') as source:
@@ -269,10 +308,46 @@ def study_summary(root, output):
             rows.append(row)
     write_csv(output / 'rank_rtt.csv', rtt_rows)
     write_csv(output / 'regional_rank_rtt.csv', regional_rtt)
+    internet_rtts = load_internet_rtts(pairs)
+    internet_rtt = []
+    if internet_rtts is not None:
+        internet_rtt = reference_rtt_rows(regions, ranks, overhead, shortest_rtts, internet_rtts,
+                                          'mean_internet_rtt_ms')
+        write_csv(output / 'regional_rank_rtt_internet.csv', internet_rtt)
+    # Shortest-path RTT in ms, and each path's extra RTT as a percentage of the same pair's shortest path at the
+    # same instant, over pair-seconds with the two ends on different satellites. Seconds without the Kth path stay
+    # in the denominator.
+    rtt_cdfs = {}
+    for label in SELECTED_REGIONS:
+        if label not in regions:
+            continue
+        core = states[:, regions[label]] == STATES['core']
+        shortest = shortest_rtts[:, regions[label]][core]
+        rtt_cdfs[label, 'shortest'] = np.sort(shortest), int(core.sum())
+        for rank in CDF_RANKS:
+            values = 100 * overhead[:, regions[label], rank - 1][core] / shortest
+            rtt_cdfs[label, rank] = np.sort(values[np.isfinite(values)]), int(core.sum())
+    write_csv(output / 'regional_rtt_cdf_quantiles.csv', [
+        dict(group=label, path=path, available_pct=100 * values.size / total if total else np.nan,
+             quantile_pct=quantile, value=np.percentile(values, quantile) if values.size else np.nan,
+             unit='ms' if path == 'shortest' else '% of shortest')
+        for (label, path), (values, total) in rtt_cdfs.items() for quantile in range(101)])
+    examples = []
+    for index, row in enumerate(pairs):
+        ends = row['source_site'], row['destination_site']
+        if ends in EXAMPLE_PAIRS or ends[::-1] in EXAMPLE_PAIRS:
+            label = f'{row["source_site"]}–{row["destination_site"]}'
+            rtts = shortest_rtts[:, index, None] + overhead[:, index, :]
+            examples.append((label, sample_times, rtts))
+            write_csv(output / f'path_rtt_{label.replace(" ", "").replace("–", "_")}.csv', [
+                dict(time_s=round(time, 3), path_count=int(count), **{f'rank{rank}_rtt_ms': rtt
+                                                                        for rank, rtt in zip(ranks, rank_rtts)})
+                for time, count, rank_rtts in zip(sample_times, counts[:, index], rtts)])
     complete_rtt = summarize_complete_rtt(counts, overhead)
     write_csv(output / 'rank_rtt_all_10_paths.csv', complete_rtt)
     full_availability = [row for row in availability if row['start_s'] == 0 and row['end_s'] == duration]
-    return ranks, full_availability, rtt_rows, complete_rtt, regional_availability, regional_rtt
+    return (ranks, full_availability, rtt_rows, complete_rtt, regional_availability, regional_rtt, internet_rtt,
+            rtt_cdfs, examples)
 
 
 def format_rank_axis(ax, ranks, ylabel, xlabel='Path rank (K)'):
@@ -285,7 +360,7 @@ def save(plt, fig, path):
     plt.close(fig)
 
 
-def plot_regions(plt, output, ranks, availability, rtt):
+def plot_regions(plt, output, ranks, availability, rtt, internet_rtt=()):
     groups = sorted({row['group'] for row in availability}, key=lambda group: (not group.startswith('Within '), group))
     selected = [group for group in SELECTED_REGIONS if group in groups]
     series = {group: [row for row in availability if row['group'] == group] for group in groups}
@@ -311,15 +386,17 @@ def plot_regions(plt, output, ranks, availability, rtt):
 
     if selected:
         plot_regional_rtt(plt, output, ranks, selected, rtt)
-        plot_regional_rtt(plt, output, ranks, selected, rtt, fibre=True)
+        plot_regional_rtt(plt, output, ranks, selected, rtt, reference='fibre')
+        if internet_rtt:
+            plot_regional_rtt(plt, output, ranks, selected, internet_rtt, reference='internet')
 
 
 def region_label(group):
     return group.removeprefix('Within ').replace(' ↔ ', '–')
 
 
-def plot_regional_rtt(plt, output, ranks, selected, rtt, fibre=False):
-    """Plot the mean Kth path RTT, optionally against great-circle fibre over the same samples."""
+def plot_regional_rtt(plt, output, ranks, selected, rtt, reference=None):
+    """Plot the mean Kth path RTT, optionally against a reference RTT over the same samples."""
     from matplotlib.lines import Line2D
 
     fig, ax = plt.subplots(figsize=RTT_SIZE)
@@ -328,12 +405,14 @@ def plot_regional_rtt(plt, output, ranks, selected, rtt, fibre=False):
     for group, shift in zip(selected, shifts):
         colour, marker = PAPER_STYLES[group]
         rows = [row for row in rtt if row['group'] == group]
+        if not rows:
+            continue
         mean = np.array([row['mean_rank_rtt_ms'] for row in rows])
         sd = np.array([row['rank_rtt_sd_ms'] for row in rows])
         ax.plot(ranks, [row['mean_shortest_rtt_ms'] for row in rows],
                 color=colour, linestyle='--', linewidth=.75, alpha=.8)
-        if fibre:
-            ax.plot(ranks, [row['mean_fibre_rtt_ms'] for row in rows],
+        if reference:
+            ax.plot(ranks, [row[REFERENCE_LINES[reference][0]] for row in rows],
                     color=colour, linestyle=':', linewidth=1, alpha=.8)
         errorbar(ax, ranks + shift, mean, [np.minimum(mean, sd), sd], color=colour, marker=marker)
         handles.append(Line2D([], [], color=colour, marker=marker, linewidth=.75, label=region_label(group)))
@@ -341,10 +420,56 @@ def plot_regional_rtt(plt, output, ranks, selected, rtt, fibre=False):
     ax.set_ylim(bottom=0)
     ax.yaxis.set_major_locator(plt.MultipleLocator(50))
     handles.append(Line2D([], [], color='.35', linestyle='--', linewidth=.75, label='Shortest path'))
-    if fibre:
-        handles.append(Line2D([], [], color='.35', linestyle=':', linewidth=1, label='Great-circle fibre'))
+    if reference:
+        handles.append(Line2D([], [], color='.35', linestyle=':', linewidth=1, label=REFERENCE_LINES[reference][1]))
     top_legend(ax, handles)
-    save(plt, fig, output / ('regional_rtt_overhead_fibre' if fibre else 'regional_rtt_overhead'))
+    save(plt, fig, output / ('regional_rtt_overhead' + (f'_{reference}' if reference else '')))
+
+
+def plot_rtt_cdfs(plt, output, rtt_cdfs):
+    """CDF per region of each path's extra RTT as a percentage of the same pair's shortest path.
+
+    A curve levels off below one when the path exists in only that share of the pair-seconds with the two ends
+    on different satellites.
+    """
+    if not rtt_cdfs:
+        return
+    fig, axes = plt.subplots(1, len(CDF_RANKS), figsize=(2 * RTT_SIZE[0], 1.5), sharey=True, squeeze=False)
+    fig.subplots_adjust(wspace=.1)
+    quantiles = np.linspace(0, 1, 201)
+    for ax, (rank, title) in zip(axes.flat, CDF_RANKS.items()):
+        for group in SELECTED_REGIONS:
+            values, total = rtt_cdfs.get((group, rank), (np.empty(0), 0))
+            if not values.size:
+                continue
+            share = values.size / total
+            colour, marker = PAPER_STYLES[group]
+            ax.plot([*np.quantile(values, quantiles), max(EXTRA_RTT_LIMIT_PCT, values[-1])],
+                    [*quantiles * share, share], color=colour, marker=marker, markevery=40, linewidth=.75,
+                    label=region_label(group))
+        ax.set(title=title, xlabel='Extra RTT (%)', xlim=(0, EXTRA_RTT_LIMIT_PCT), ylim=(0, 1), yticks=(0, .5, 1))
+        # Drop the rightmost tick label except on the last panel so neighbouring labels do not touch.
+        ax.xaxis.set_major_locator(plt.MultipleLocator(50))
+        if ax is not axes.flat[-1]:
+            ax.xaxis.set_major_formatter(plt.FuncFormatter(
+                lambda value, _: '' if value >= EXTRA_RTT_LIMIT_PCT else f'{value:g}'))
+    axes.flat[0].set_ylabel('CDF')
+    top_legend(axes)
+    save(plt, fig, output / 'regional_rtt_cdf')
+
+
+def plot_path_rtt(plt, output, label, times, rtts, window):
+    """RTT of each edge-disjoint path of one pair over the first window seconds."""
+    fig, ax = plt.subplots(figsize=RTT_SIZE)
+    shown = times < window
+    colours = plt.cm.viridis(np.linspace(0, .9, rtts.shape[1]))
+    for rank, colour in enumerate(colours, 1):
+        ax.plot(times[shown], rtts[shown, rank - 1], color=colour, linewidth=.75,
+                label=f'K = {rank}' if rank == 1 else str(rank))
+    ax.set(xlabel='Time (s)', ylabel='RTT (ms)', xlim=(0, window))
+    ax.set_ylim(bottom=0)
+    top_legend(ax, columns=rtts.shape[1])
+    save(plt, fig, output / f'path_rtt_{label.replace(" ", "").replace("–", "_")}_{window}s')
 
 
 def plot(root, output):
@@ -354,7 +479,8 @@ def plot(root, output):
     from matplotlib.lines import Line2D
 
     output.mkdir(parents=True, exist_ok=True)
-    ranks, availability, rtt, complete_rtt, regional_availability, regional_rtt = study_summary(root, output)
+    (ranks, availability, rtt, complete_rtt, regional_availability, regional_rtt, internet_rtt,
+     rtt_cdfs, examples) = study_summary(root, output)
     with plot_style():
         for metric, filename, label in (
             ('path_available_pct', 'path_availability', 'K path availability (%)'),
@@ -369,7 +495,12 @@ def plot(root, output):
             top_legend(ax)
             save(plt, fig, output / filename)
 
-        plot_regions(plt, output, ranks, regional_availability, regional_rtt)
+        plot_regions(plt, output, ranks, regional_availability, regional_rtt, internet_rtt)
+        plot_rtt_cdfs(plt, output, rtt_cdfs)
+        for label, times, rtts in examples:
+            for window in EXAMPLE_WINDOWS_S:
+                if window <= times[-1] + 1:
+                    plot_path_rtt(plt, output, label, times, rtts, window)
 
         fig, ax = plt.subplots(figsize=RTT_SIZE)
         for band, (colour, marker) in zip(BANDS, STYLES):
