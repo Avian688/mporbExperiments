@@ -158,10 +158,8 @@ def traffic_lines(config):
     shuffle = leo.SHUFFLE_FRACTIONS.get(protocol)
     for node in ('groundStation', 'satellite'):
         queue = f'*.{node}[*].ppp[*].queue'
-        entries += [f'{queue}.typename = "{"MpOrbDeltaQueue" if shuffle else "PintQueue"}"']
-        if shuffle:
-            entries += [f'{queue}.deltaShuffleFraction = {shuffle:g}',
-                        f'{queue}.deltaShuffleInterval = 0s']
+        entries += [f'{queue}.typename = "{"MpOrbDeltaQueue" if shuffle else "PintQueue"}"',
+                    *leo.delta_queue_lines(queue, protocol)]
     return entries
 
 
@@ -245,7 +243,7 @@ def main(argv=None, *, experiment=EXPERIMENT, shared_budget=False):
     parser.add_argument('--runs', type=int, choices=leo.RUNS, default=len(leo.RUNS))
     parser.add_argument('--ks', nargs='+', type=int, choices=leo.KS, default=leo.KS[1:])
     parser.add_argument('--protocols', nargs='+', choices=tuple(PROTOCOLS),
-                        default=[p for p in PROTOCOLS if p not in ('OrbSingle', leo.OMEGA_10)])
+                        default=[p for p in PROTOCOLS if p not in ('OrbSingle', *leo.EARLIER_PROTOCOLS)])
     parser.add_argument('--include-omega10', action='store_true')
     parser.add_argument('--route-store', type=Path)
     parser.add_argument('--replay-start', type=float, help='Original start time (default 0 s), aligned to 100 ms')

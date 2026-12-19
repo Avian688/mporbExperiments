@@ -19,7 +19,7 @@ LONG_MIN = 1_000_000
 LARGE_MIN = 10_000_000
 GOODPUT_BANDS = ((LONG_MIN, 'Over 1 MB to 10 MB'), (LARGE_MIN, 'Over 10 MB'))
 GOODPUT_PERCENTILES = ((50, 'Median', '-'), (10, 'P10', ':'))
-OMEGA_COMPARISON = ('Omega', 'OrbUncoupled')
+OMEGA_COMPARISON = ('OmegaPlus', 'OrbUncoupled')
 PLOT_PROTOCOLS = {**PROTOCOLS, **DIAGNOSTIC_ONLY_PROTOCOLS}
 CASES = tuple((controller, k) for controller in PROTOCOLS
               for k in ((1,) if controller == 'OrbSingle' else SUBFLOW_COUNTS))

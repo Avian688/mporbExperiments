@@ -30,11 +30,11 @@ available duration of each rank in `route_availability.json`, including
 reconnects. Five configured subflows require six distinct core routes to be
 fully usable for both foreground pairs.
 
-The default matrix has 140 runs. MPORB Alpha, Delta, Omega, uncoupled OrbCC,
+The default matrix has 140 runs. MPORB Alpha, Delta, MPOrb (`OmegaPlus`), uncoupled OrbCC,
 uncoupled CUBIC, OLIA, and BALIA each run at K=2–5 with five start-time patterns.
 Select `--ks 1` to run the one-subflow configurations with both bursts on rank 1.
 Select `--ks 1 --protocols OrbSingle` for native single-path OrbCC. All runs
-use simulation seed 1. Omega with 10% shuffling is opt-in.
+use simulation seed 1. The earlier Omega and its 10% shuffling variant are opt-in.
 
 ## Run
 
@@ -54,7 +54,7 @@ python3 runExperimentLeoLoadBalanceBackground.py --cores 30 --protocols OLIA BAL
 python3 runExperimentLeoLoadBalanceBackground.py --start-step 4 --skip-generate --plots fairness-efficiency
 
 # Pilot one run per controller at K=2.
-python3 runExperimentLeoLoadBalanceBackground.py --cores 2 --ks 2 --runs 1 --protocols Omega OrbUncoupled
+python3 runExperimentLeoLoadBalanceBackground.py --cores 2 --ks 2 --runs 1 --protocols OmegaPlus OrbUncoupled
 
 # Rerun with the full set of endpoint vectors, then extract and plot.
 python3 runExperimentLeoLoadBalanceBackground.py --start-step 2 --cores 30

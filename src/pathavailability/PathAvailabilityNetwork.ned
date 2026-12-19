@@ -13,6 +13,7 @@ simple PathAvailabilityConfigurator extends LeoIpv4NetworkConfigurator
         string pairFile;
         string sampleFile;
         string attachmentFile;
+        string pathFile = default("");  // Nodes of each core pair's paths, if set
         double sampleInterval @unit(s) = default(1s);
         double sampleOffset @unit(s) = default(0.2s);
 }

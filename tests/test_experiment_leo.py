@@ -116,12 +116,32 @@ class LeoTests(unittest.TestCase):
         self.override.stop()
         self.temp.cleanup()
 
+    def test_mporb_runs_use_omega_plus_with_tuned_delta_queues(self):
+        sys.path.insert(0, str(PROJECT/'simulations/pythonScripts/experimentWorkload'))
+        import runExperimentWorkload as workload
+        self.assertIn('OmegaPlus', leo.DEFAULT_PROTOCOLS)
+        self.assertNotIn('Omega', leo.DEFAULT_PROTOCOLS)
+        self.assertIn('OmegaPlus', workload.PROTOCOLS)
+        self.assertNotIn('Omega', workload.PROTOCOLS)
+        plus = next(c for c in self.matrix if c['protocol'] == 'OmegaPlus')
+        ini = leo.ini_file(plus).read_text()
+        section = ini.split(f'[Config {plus["config"]}]\n')[1].split('[Config ')[0]
+        workload_section = '\n'.join(workload.case_config('OmegaPlus', 2, 1))
+        for text in (section, workload_section):
+            self.assertIn('tcpAlgorithmClass = "MpOrbOmegaPlus"', text)
+            for field in ('typename = "MpOrbDeltaQueue"', 'deltaShuffleFraction = 0.1\n',
+                          'deltaShuffleThreshold = 0.9\n', 'deltaGrantStarters = true',
+                          'pintCountStartingSubflows = true'):
+                self.assertEqual((text + '\n').count(field), 3, (field, text[:80]))
+        delta = '\n'.join(workload.case_config('OrbUncoupled', 2, 1))
+        self.assertNotIn('deltaGrantStarters', delta)
+
     def test_load_balance_uses_same_matrix_and_isolated_replay_inputs(self):
         root = Path(self.temp.name)
         old_ini = leo.EXPERIMENT_DIR/'experimentLeo.ini'
         original = old_ini.read_bytes()
         matrix = leo.generate(leo.LOAD_BALANCE_DURATION, root/'routes', replay_start=leo.LOAD_BALANCE_START)
-        standard = [c for c in matrix if c['protocol'] != leo.OMEGA_10]
+        standard = [c for c in matrix if c['protocol'] not in leo.EARLIER_PROTOCOLS]
         self.assertEqual(len(standard), 130)
         self.assertEqual([(c['config'], c['starts']) for c in standard],
                          [(c['config'], c['starts']) for c in self.matrix])
@@ -150,7 +170,10 @@ class LeoTests(unittest.TestCase):
                          [(c['k'], c['run'], c['starts']) for c in omega])
         standard_ini = leo.ini_file(omega[0]).read_text()
         self.assertNotIn('Omega10', standard_ini)
-        self.assertNotIn('deltaShuffleFraction = 0.1', standard_ini)
+        # Only OmegaPlus uses a 10% shuffle in the standard file.
+        plus = [c for c in matrix if c['protocol'] == 'OmegaPlus']
+        self.assertEqual(standard_ini.count('deltaShuffleFraction = 0.1\n'), 3 * len(plus))
+        self.assertEqual(standard_ini.count('deltaGrantStarters = true\n'), 3 * len(plus))
         variant_ini = leo.ini_file(variants[0]).read_text()
         self.assertIn(f'[Config {variants[0]["config"]}]', variant_ini)
         self.assertIn('tcpAlgorithmClass = "MpOrbOmega"', variant_ini)
@@ -196,7 +219,7 @@ class LeoTests(unittest.TestCase):
         import runExperimentLeo as runner
         store = Path(self.temp.name)/'routes'
         matrix = leo.generate(15,store,replay_start=170)
-        config = next(c for c in matrix if c['protocol']=='Omega' and c['k']==2 and c['run']==1)
+        config = next(c for c in matrix if c['protocol']=='OmegaPlus' and c['k']==2 and c['run']==1)
         variant = next(c for c in matrix if c['protocol']==leo.OMEGA_10 and c['k']==2 and c['run']==1)
         comparison = [c for c in matrix if c['run'] == 1 and c['k'] == (1 if c['protocol'] == 'OrbSingle' else 2)]
         plots = Path(self.temp.name)/'plots'/'experimentLeo'
@@ -233,7 +256,7 @@ class LeoTests(unittest.TestCase):
         import runExperimentLeo as runner
 
         matrix = leo.generate(18, Path(self.temp.name)/'routes', replay_start=115)
-        config = next(c for c in matrix if c['protocol'] == 'Omega' and c['k'] == 2 and c['run'] == 1)
+        config = next(c for c in matrix if c['protocol'] == 'OmegaPlus' and c['k'] == 2 and c['run'] == 1)
         # Each connection gets zero for a different second. The last complete
         # second is an outage, and the final second has one missing receiver.
         specs = []
@@ -249,7 +272,7 @@ class LeoTests(unittest.TestCase):
         with patch.object(Vectors, '__init__', side_effect=AssertionError('must not open native vectors')), \
              patch.object(runner, 'simulate', side_effect=AssertionError('must not simulate')):
             runner.main(['--start-step','4','--skip-generate','--plots','fairness-efficiency',
-                         '--protocols','Omega','--ks','2','--runs','1'], replay_start=115)
+                         '--protocols','OmegaPlus','--ks','2','--runs','1'], replay_start=115)
         output = leo.plot_directory(config)
         with (output/'fairness_efficiency_data.csv').open() as f:
             point, = csv.DictReader(f)

@@ -9,7 +9,7 @@ import os
 import signal
 
 from evaluation import (
-    DURATION, LINK_RATES, MAIN, MECHANISMS, NED, PARETO_JOIN, PARETO_NED, PARETO_PROTOCOLS,
+    DURATION, EARLIER_PROTOCOLS, LINK_RATES, MAIN, MECHANISMS, NED, PARETO_JOIN, PARETO_NED, PARETO_PROTOCOLS,
     PARETO_ROUTES, PROTOCOLS, ROOT, SWEEPS, TRIALS, VARIANTS,
     base_config, case_name, config_lines, directory, generate, scenario, uses_handover,
 )
@@ -22,7 +22,7 @@ def build_matrix(args, experiment, variant, handover, *, protocols=None):
     if protocols is None:
         protocols = PARETO_PROTOCOLS if experiment == '6' else MECHANISMS.get(experiment, MAIN)
         if args.protocols:
-            protocols = (*protocols, *(name for name in ('OmegaStartup', 'OmegaPlus') if name in args.protocols))
+            protocols = (*protocols, *(name for name in EARLIER_PROTOCOLS if name in args.protocols))
     if variant == 'dynamic':
         values = LINK_RATES[:1]
     else:

@@ -10,16 +10,16 @@ CDF_SIZE = (5, 2)
 RTT_SIZE = (4.5, 1.2)
 # Axes size of an RTT_SIZE figure. Multi-panel figures repeat it so every panel matches.
 PANEL_SIZE = (.775 * RTT_SIZE[0], .77 * RTT_SIZE[1])
-# One colour and marker per controller in every figure.
+# One colour and marker per controller in every figure. OmegaPlus is plotted as MPOrb, so it takes Omega's style.
 COLOURS = {
-    'Omega': '#FF9500', 'OmegaPlus': '#E83E8C', 'OmegaStartup': '#8B47A5', 'OmegaSlope04': '#1674D1',
+    'Omega': '#FF9500', 'OmegaPlus': '#FF9500', 'OmegaStartup': '#8B47A5', 'OmegaSlope04': '#1674D1',
     'OmegaFlat90': '#00876C', 'OmegaBoost10': '#AD6200', 'OmegaNonEdgeDisjoint': '#AD6200', 'Omega10': '#7851A9',
     'Alpha': '#00A3A3', 'Delta': '#6B3E26', 'OrbUncoupled': '#8C7300', 'OrbSingle': '#333333',
     'CubicUncoupled': '#845B97', 'LeoCCUncoupled': '#7E2F8E', 'SaTCPUncoupled': '#00B945',
     'OLIA': '#1674D1', 'BALIA': '#EB0909',
 }
 MARKERS = {
-    'Omega': 'h', 'OmegaPlus': 'P', 'OmegaStartup': '*', 'OmegaSlope04': '<', 'OmegaFlat90': '>',
+    'Omega': 'h', 'OmegaPlus': 'h', 'OmegaStartup': '*', 'OmegaSlope04': '<', 'OmegaFlat90': '>',
     'OmegaBoost10': 'X', 'OmegaNonEdgeDisjoint': 'p', 'Omega10': 'H', 'Alpha': '^', 'Delta': 'v',
     'OrbUncoupled': 'o', 'OrbSingle': 'd', 'CubicUncoupled': 'x', 'LeoCCUncoupled': 'D',
     'SaTCPUncoupled': 's', 'OLIA': 'x', 'BALIA': '_',

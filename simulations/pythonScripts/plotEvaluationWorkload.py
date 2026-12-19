@@ -7,7 +7,7 @@ from filecmp import cmp
 
 import numpy as np
 
-from evaluation import PROTOCOLS, SWEEP_LABELS
+from evaluation import PROTOCOLS, SWEEP_LABELS, plotted
 from plotEvaluation import R_FAIR_LABEL, cases_for, finite_mean, save_pdf, write_csv
 from plotStyle import MARKERS, RTT_SIZE, errorbar, finish_figure, plot_style, top_legend
 from workloadFairness import FairnessStudy, available_core_mbits
@@ -387,6 +387,8 @@ def plot(root, output, configs, *, baseline_root=None, fairness_only=False):
 
     cases = saved_cases(root, configs, baseline_root, bins_only=fairness_only)
     output.mkdir(parents=True, exist_ok=True)
+    # Every controller reaches the CSVs and paired comparisons; only plotted controllers reach figures and tables.
+    shown = set(plotted((spec['controller'] for _, spec in cases), output))
     summaries, fcts = [], []
     series = defaultdict(list)
     _, first = cases[0]
@@ -397,15 +399,19 @@ def plot(root, output, configs, *, baseline_root=None, fairness_only=False):
     if first['variant'] == 'dynamic':
         xlabel = 'Initial link 1 capacity (Mbps)'
     for source, spec in cases:
+        visible = spec['controller'] in shown
         if fairness_only:
-            study.add(spec, *read_bins(source, spec))
+            if visible:
+                study.add(spec, *read_bins(source, spec))
             continue
-        summary, fct, edges, traces = summarize(source, spec, table_trials=table_trials, fairness=study)
+        summary, fct, edges, traces = summarize(source, spec, table_trials=table_trials if visible else None,
+                                                fairness=study if visible else None)
         summaries.append(summary)
         fcts.extend(fct)
         for metric, values in traces.items():
-            series[metric, spec['controller']].append(values)
-    if study is not None:
+            if visible:
+                series[metric, spec['controller']].append(values)
+    if study is not None and shown:
         with plot_style():
             study.export(plt, output, first, xlabel, required=fairness_only)
     if fairness_only:
@@ -419,6 +425,11 @@ def plot(root, output, configs, *, baseline_root=None, fairness_only=False):
             write_csv(path, comparisons)
         else:
             path.unlink(missing_ok=True)  # A single-controller plot has no paired comparisons.
+    if not shown:
+        print(f'Workload summaries without plots: {output}', flush=True)
+        return
+    summaries = [row for row in summaries if row['controller'] in shown]
+    fcts = [row for row in fcts if row['controller'] in shown]
     with plot_style():
         if table_trials:
             workload_tables(plt, output, table_trials, first)

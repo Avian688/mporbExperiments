@@ -285,7 +285,8 @@ def main(argv=None, *, replay_start=0, default_duration=leo.DURATION):
             if variants:
                 cases = {(c['k'], c['run']) for c in variants}
                 runs = {c['run'] for c in variants}
-                standard = [c for c in matrix if c['protocol'] in leo.DEFAULT_PROTOCOLS and
+                # Omega10 varies the earlier Omega, so its heatmap keeps that controller.
+                standard = [c for c in matrix if c['protocol'] in (*leo.DEFAULT_PROTOCOLS, 'Omega') and
                             (c['run'] in runs if c['protocol'] == 'OrbSingle' else (c['k'], c['run']) in cases)]
                 heatmap_configs = [*standard, *variants]
             output = leo.plot_directory(variants[0] if variants else selected[0])

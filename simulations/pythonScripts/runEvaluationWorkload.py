@@ -33,7 +33,7 @@ EXPERIMENTS = ('1', '2', '3', '4', '5', '6')
 DEFAULT_LOAD = .85
 REFERENCE_MBPS = 100
 POISSON_PROFILE = 'poisson-uniform'
-WORKLOAD_PROTOCOLS = (*evaluation.MAIN, 'OmegaPlus')
+WORKLOAD_PROTOCOLS = evaluation.MAIN
 BOOST_CAPACITIES = (20, 60, 100)
 BOOST_ABLATION = ('OrbUncoupled', 'Delta', 'Omega', 'OmegaPlus', 'OmegaSlope04', 'OmegaFlat90')
 DEFAULT_SIGMA = 1.
@@ -249,10 +249,12 @@ def main():
     if args.arrival_sigma is None:
         args.arrival_sigma = DEFAULT_SIGMA
     if not historical:
-        allowed = BOOST_ABLATION if args.boost_ablation else WORKLOAD_PROTOCOLS
+        default = BOOST_ABLATION if args.boost_ablation else WORKLOAD_PROTOCOLS
+        # The earlier Omega models stay available on request, for example to compare them with OmegaPlus.
+        allowed = default if args.boost_ablation else (*default, *evaluation.EARLIER_PROTOCOLS)
         if args.protocols and set(args.protocols) - set(allowed):
             parser.error('Selected suite protocols are ' + ', '.join(allowed))
-        args.protocols = args.protocols or allowed
+        args.protocols = args.protocols or default
     for value, lower, name in ((args.duration, 3, 'duration'), (args.timeout, 0, 'timeout'),
                                (args.load, 0, 'load'), (args.arrival_sigma, 0, 'arrival-sigma'),
                                (args.stall_after, 0, 'stall-after')):

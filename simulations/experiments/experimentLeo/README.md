@@ -23,7 +23,7 @@ Generating this experiment changes no LeoSatellites source or saved routes.
 | --- | --- | --- |
 | MPORB Alpha | `MpOrbSemiCoupledAlpha` | 1–5 |
 | MPORB Delta | `MpOrbDelta` | 1–5 |
-| MPORB Omega | `MpOrbOmega` | 1–5 |
+| MPOrb | `MpOrbOmegaPlus` | 1–5 |
 | CUBIC uncoupled | `MpTcpMetaCubic` | 1–5 |
 | OrbCC uncoupled | `MpOrbUncoupled` | 1–5 |
 | OrbCC single path | Native `OrbtcpPintFlavour`, without MPTCP | 1 |
@@ -53,7 +53,10 @@ can differ because the catalog was optimised as a disjoint set. No independent
 K-path recomputation is performed for smaller K.
 
 Queues are PINT with 300-packet capacity and the shared 100 Mbps links. Delta
-and Omega use `MpOrbDeltaQueue` with shuffle fraction 0.05. This configures
+uses `MpOrbDeltaQueue` with shuffle fraction 0.05. MPOrb uses it with the
+evaluation's tuned settings: fraction 0.10, threshold 0.90 and starter grants.
+The earlier Omega (`MpOrbOmega`, fraction 0.05) runs only in the load-balance
+replay when `--protocols Omega` selects it. This configures
 telemetry but **does not record network-internal data**. Other settings match
 the existing MPORB suite: MSS 1200, PINT 8-bit encoding, normal OrbCC pacing,
 AI 0.05, eta 0.95, persistent traffic, timestamps and SACK.

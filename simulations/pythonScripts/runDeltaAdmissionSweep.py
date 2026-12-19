@@ -158,17 +158,16 @@ def best_cells(rows, key, *, maximize=False, decimals=2):
     return cells
 
 
-def markdown_table(headers, columns):
+def markdown_table(headers, columns, kinds=None):
     lines = [headers, ['---'] + ['---:'] * (len(headers) - 1), *zip(*columns, strict=True)]
     return '\n'.join('| ' + ' | '.join(row) + ' |' for row in lines)
 
 
-def html_table(headers, columns):
+def html_table(headers, columns, kinds):
     head = ''.join(f'<th scope="col">{escape(h)}</th>' for h in headers)
     rows = []
-    for label_text, *values in zip(*columns, strict=True):
+    for kind, (label_text, *values) in zip(kinds, zip(*columns, strict=True), strict=True):
         cells = [re.sub(r'\*\*(.*?)\*\*', r'<strong>\1</strong>', escape(v)) for v in values]
-        kind = 'startup' if 'MPOrb Plus' in label_text else 'base' if 'MPOrb' in label_text else 'other'
         rows.append(f'<tr class="{kind}"><th scope="row">{escape(label_text)}</th>'
                     + ''.join(f'<td>{v}</td>' for v in cells) + '</tr>')
     return f'<div><table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
@@ -177,6 +176,9 @@ def html_table(headers, columns):
 def report(short, large, *, html=False):
     table = html_table if html else markdown_table
     labels = [r['controller'] for r in short]
+    # OmegaPlus rows are styled as startup rows and the earlier Omega rows as base rows.
+    kinds = ['startup' if r['config'].startswith('OmegaPlus_') else 'base' if r['config'].startswith('Omega_')
+             else 'other' for r in short]
     ms = [best_cells(short, f'{p}_tiny_p95_ms', decimals=0) for p in 'ABC']
     seconds = []
     for p in 'ABC':
@@ -185,11 +187,11 @@ def report(short, large, *, html=False):
         seconds.append([f'{x} / {y}' for x, y in zip(med, tail, strict=True)])
     counts = best_cells(short, 'A_1MB_completed', maximize=True, decimals=0)
     fct = table(['Controller', '≤100 kB A', '≤100 kB B', '≤100 kB C', '1 MB A', '1 MB B', '1 MB C',
-                 f"A finished / {short[0]['A_1MB_offered']}"], [labels, *ms, *seconds, counts])
+                 f"A finished / {short[0]['A_1MB_offered']}"], [labels, *ms, *seconds, counts], kinds)
     rates = [best_cells(large, f'{p}_matched_median_mbps', maximize=True) for p in 'ABC']
     cohort = ', '.join(f"{p} {large[0][p + '_matched']} of {large[0][p + '_offered']}" for p in 'ABC')
     goodput = table(['Controller', '1–10 MB A', '1–10 MB B', '1–10 MB C', '20 MB C'],
-                    [labels, *rates, best_cells(large, 'C_20MB_mbps', maximize=True)])
+                    [labels, *rates, best_cells(large, 'C_20MB_mbps', maximize=True)], kinds)
     notes = [f"† {r['controller']} delivered {r['C_20MB_delivered_bytes'] / 1e6:.2f} MB of 20 MB. "
              'Its rate uses bytes delivered from arrival until the cutoff.' for r in large
              if r['C_20MB_fct_s'] is None]

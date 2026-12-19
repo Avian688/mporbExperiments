@@ -13,7 +13,7 @@ import leo
 from vectors import Vectors, interval_integral, seconds
 
 HEATMAP_LABELS = {
-    'Alpha': 'Alpha', 'Delta': 'Delta', 'Omega': 'Omega',
+    'Alpha': 'Alpha', 'Delta': 'Delta', 'OmegaPlus': 'MPOrb', 'Omega': 'Omega',
     'CubicUncoupled': 'CUBIC\nuncoupled', 'OrbUncoupled': 'OrbCC\nuncoupled',
     'OrbSingle': 'OrbCC\nsingle path', leo.OMEGA_10: 'Omega 10%',
 }
@@ -402,7 +402,9 @@ def plot(configs, *, fairness_efficiency_only=False):
     sys.path.insert(0, str(leo.SCRIPT_DIR.parent))
     variant = next((config for config in configs if config['protocol'] == leo.OMEGA_10), None)
     ks = sorted({c['k'] for c in configs if c['protocol'] != 'OrbSingle'}) or [1]
-    protocols = tuple(leo.PROTOCOLS) if variant else leo.DEFAULT_PROTOCOLS
+    present = {c['protocol'] for c in configs}
+    # Earlier controllers appear only when their runs are plotted.
+    protocols = tuple(p for p in leo.PROTOCOLS if variant or p in leo.DEFAULT_PROTOCOLS or p in present)
     output = leo.plot_directory(variant or configs[0])
     output.mkdir(parents=True, exist_ok=True)
     if configs[0].get('replay_start'):

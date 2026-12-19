@@ -167,6 +167,12 @@ class LinkSharingTests(unittest.TestCase):
         self.assertEqual(mapping['C1:SF2'],'leo.userTerminal[5].tcp.conn-102')
 
     def test_dry_run_and_runner_integration_do_not_launch(self):
+        # Generate a fresh matrix so the counts do not depend on a local matrix.json.
+        override = patch.multiple(leo, EXPERIMENT_DIR=self.root/'experimentLeo',
+                                  PING_DIR=self.root/'experimentLeoPing')
+        override.start()
+        self.addCleanup(override.stop)
+        leo.generate(15, self.root/'routes')
         with patch.object(reports, 'export_reports',side_effect=AssertionError('must not export')), \
              contextlib.redirect_stdout(io.StringIO()) as output:
             reports.main(['--dry-run','--cores','30'])

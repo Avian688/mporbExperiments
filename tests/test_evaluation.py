@@ -12,6 +12,23 @@ import evaluation
 import runEvaluation
 
 
+
+class PlottedControllerTests(unittest.TestCase):
+    def test_omega_plus_is_plotted_as_mporb_without_the_earlier_omega(self):
+        self.assertEqual(evaluation.PROTOCOLS['OmegaPlus'][2], 'MPOrb')
+        self.assertNotIn('Plus', ' '.join(protocol[2] for protocol in evaluation.PROTOCOLS.values()))
+        self.assertEqual(evaluation.plotted(['Omega', 'OmegaPlus', 'OmegaStartup', 'OLIA'], 'test'),
+                         ['OmegaPlus', 'OLIA'])
+
+    def test_warns_when_only_the_earlier_omega_has_results(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(evaluation.plotted(['Omega', 'OLIA'], 'test'), ['OLIA'])
+        self.assertIn('no OmegaPlus results', output.getvalue())
+
 class EvaluationTests(unittest.TestCase):
     def test_numbered_cases_pair_starts_routes_and_handover_times(self):
         args = SimpleNamespace(experiments=evaluation.SWEEPS, variants=None, experiment4_handover='on',
@@ -36,6 +53,17 @@ class EvaluationTests(unittest.TestCase):
                 else:
                     self.assertFalse(spec['events'])
         self.assertEqual(total, 1455)
+
+    def test_mporb_runs_use_omega_plus_and_earlier_omega_is_opt_in(self):
+        args = SimpleNamespace(values=(20,), trials=1, duration=300, protocols=None)
+        for experiment in ('1', 'A', 'B'):
+            matrix = runEvaluation.build_matrix(args, experiment, 'static', False)
+            controllers = {spec['controller'] for spec in matrix}
+            self.assertIn('OmegaPlus', controllers)
+            self.assertNotIn('Omega', controllers)
+        args.protocols = ['Omega', 'OmegaPlus']
+        controllers = {spec['controller'] for spec in runEvaluation.build_matrix(args, '1', 'static', False)}
+        self.assertEqual(controllers, {'Omega', 'OmegaPlus'})
 
     def test_pareto_shared_route_and_paired_launch(self):
         args = SimpleNamespace(values=None, trials=1, duration=150, protocols=None)

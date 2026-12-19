@@ -17,13 +17,17 @@ class PathAvailabilityConfigurator : public inet::LeoIpv4NetworkConfigurator
     struct CoreRoutes {
         double shortestRttMs = 0;
         std::vector<double> rankedRttMs;
+        std::vector<std::vector<int32_t>> nodeIds; // Shortest path first, then the ranked disjoint paths.
     };
+
+    void writeNodes(const std::vector<int32_t>& nodeIds);
 
     std::vector<int> siteNodes;
     std::vector<int> siteAttachments;
     std::vector<std::pair<int, int>> pairs;
     std::ofstream samples;
     std::ofstream attachments;
+    std::ofstream paths;
     simtime_t nextSample;
     simtime_t sampleInterval;
     int maxPaths = 0;
@@ -82,6 +86,23 @@ void PathAvailabilityConfigurator::initialize(int stage)
     attachments.exceptions(std::ios::badbit | std::ios::failbit);
     attachments.open(par("attachmentFile").stringValue());
     attachments << "time_s,site_id,old_satellite,new_satellite\n";
+
+    const std::string pathFile = par("pathFile").stdstringValue();
+    if (!pathFile.empty()) {
+        paths.exceptions(std::ios::badbit | std::ios::failbit);
+        paths.open(pathFile);
+        paths << "time_s,pair_id,rank,nodes\n";
+    }
+}
+
+void PathAvailabilityConfigurator::writeNodes(const std::vector<int32_t>& nodeIds)
+{
+    // Satellites come first in the routing graph, then the gateways.
+    for (size_t index = 0; index < nodeIds.size(); ++index) {
+        const int32_t node = nodeIds[index];
+        paths << (index ? " " : "") << (node < static_cast<int32_t>(numOfSats) ? 's' : 'g')
+              << (node < static_cast<int32_t>(numOfSats) ? node : node - static_cast<int32_t>(numOfSats));
+    }
 }
 
 void PathAvailabilityConfigurator::setGroundStationsWithEndpoints()
@@ -136,8 +157,15 @@ void PathAvailabilityConfigurator::updateForwardingStates(simtime_t time)
                     const auto disjoint = graph.findPaths(a, b, disjointOptions);
                     for (const auto& path : disjoint)
                         core.rankedRttMs.push_back(path.rttMs);
-                    if (!disjoint.empty())
-                        core.shortestRttMs = graph.findPaths(a, b, shortestOptions).at(0).rttMs;
+                    if (!disjoint.empty()) {
+                        const auto shortest = graph.findPaths(a, b, shortestOptions).at(0);
+                        core.shortestRttMs = shortest.rttMs;
+                        if (paths.is_open()) {
+                            core.nodeIds.push_back(shortest.nodeIds);
+                            for (const auto& path : disjoint)
+                                core.nodeIds.push_back(path.nodeIds);
+                        }
+                    }
                 }
                 routes = &core;
                 state = core.rankedRttMs.empty() ? "unreachable" : "core";
@@ -153,6 +181,15 @@ void PathAvailabilityConfigurator::updateForwardingStates(simtime_t time)
                 samples << routes->rankedRttMs[rank] + accessRttMs;
         }
         samples << '\n';
+        for (size_t rank = 0; paths.is_open() && rank < routes->nodeIds.size(); ++rank) {
+            // Rank 0 is the shortest path. Write each path from the first site's satellite to the second's.
+            auto nodeIds = routes->nodeIds[rank];
+            if (!nodeIds.empty() && nodeIds.front() != source)
+                std::reverse(nodeIds.begin(), nodeIds.end());
+            paths << sampleTime << ',' << pairId << ',' << rank << ',';
+            writeNodes(nodeIds);
+            paths << '\n';
+        }
     }
 }
 
@@ -160,5 +197,7 @@ void PathAvailabilityConfigurator::finish()
 {
     samples.close();
     attachments.close();
+    if (paths.is_open())
+        paths.close();
     LeoIpv4NetworkConfigurator::finish();
 }

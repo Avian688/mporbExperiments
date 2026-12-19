@@ -109,10 +109,45 @@ RTT plot then gains an Internet line.
 Use `--step plot` to regenerate the figures, `--step generate` to inspect
 the inputs, or `--duration 17` to exercise the first handover in a short run.
 
+### Link sharing model
+
+`modelPathLoad.py` reruns the study for only the 18 sampled Americas–Europe
+pairs over 600 s. The configurator's `pathFile` parameter makes it write the
+satellites and gateways of each pair's shortest path and edge-disjoint paths
+every second, to `results/load-600s/paths.csv.gz`. The model orients every
+path from the Americas end to the Europe end. It gives every link, including
+each pair's access link, the same capacity, as in the simulations. Every pair
+has an equal, saturating demand. Each second it computes each pair's max-min
+fair rate in three cases:
+
+- the shortest path alone;
+- uncoupled subflows on up to K edge-disjoint paths, each subflow sharing
+  links fairly with the others and with its own pair's access link;
+- ideal load balancing, where each pair splits its traffic freely across up
+  to K paths.
+
+The ideal case is an upper bound on what multipath load balancing can reach.
+`load_model_seconds.csv` gives, for each second, the most pairs whose shortest
+paths share one link, plus Jain's index, the minimum rate and the total rate
+for each case. `load_model_pairs.csv` gives every pair's rate.
+`load_model_rate_cdf.pdf` plots the rates over all pair-seconds. Run it from
+`simulations/pythonScripts/experimentPathAvailability`:
+
+```bash
+python modelPathLoad.py
+```
+
+Use `--step model` to rerun only the model on an existing run.
+
 ## OmegaPlus
 
-The default finite-download suite pairs `Omega` and `OmegaPlus` on identical
-arrivals and handovers. Rebuild the release libraries in order after the PINT
+Every MPOrb run uses `OmegaPlus`, the newest model. This covers the evaluation,
+the finite-download suite, ExperimentWorkload and the LEO experiments. The earlier
+`Omega` and `OmegaStartup` run only when `--protocols` names them. Plots and
+tables label `OmegaPlus` as MPOrb and leave out the earlier models. `PLOT_HIDDEN` in `evaluation.py`
+sets this. CSV summaries and `boost_comparisons.csv` keep all controllers. If a
+plotted experiment has `Omega` results but no `OmegaPlus` results, the plotter
+leaves MPOrb out and prints a note to rerun it with `OmegaPlus`. Rebuild the release libraries in order after the PINT
 queue and controller changes. From the OMNeT++ root with its environment loaded:
 
 ```sh
@@ -186,12 +221,12 @@ after building the release libraries. The default command uses Web alone.
 python3 runEvaluationWorkload.py --cores 25
 ```
 
-This selects 1,505 runs across 43 settings, five 300 s trials and seven
-controllers per setting. The controllers are MPOrb (`Omega`), MPOrb Plus
-(`OmegaPlus`), OLIA, BALIA, uncoupled OrbCC, uncoupled LeoCC and
-uncoupled SaTCP. Experiment 4 includes handovers by default. Add
+This selects 1,290 runs across 43 settings, five 300 s trials and six
+controllers per setting. The controllers are MPOrb (`OmegaPlus`), OLIA, BALIA,
+uncoupled OrbCC, uncoupled LeoCC and uncoupled SaTCP. Add `--protocols` with
+`Omega` to include the earlier model. Experiment 4 includes handovers by default. Add
 `--experiment4-handover both` to also run the cases without outages
-(1,715 runs total). Use `--dry-run` to list cases, `--step generate` to
+(1,470 runs total). Use `--dry-run` to list cases, `--step generate` to
 inspect schedules or `--step plot` to replot the selected results.
 `--experiments`, `--protocols`, `--values` and `--trials` narrow the selection.
 
@@ -687,7 +722,7 @@ python3 runEvaluation.py --cores 30
 Use `--step generate` to prepare inputs, `--step plot` to replot completed
 runs, or `--dry-run` to list the matrix. For a small pilot, select a trial,
 controller and sweep value, such as
-`python3 runEvaluation.py --experiments 1 --variants static --values 60 --protocols Omega --trials 1 --cores 1`.
+`python3 runEvaluation.py --experiments 1 --variants static --values 60 --protocols OmegaPlus --trials 1 --cores 1`.
 Use `--variants static` or `dynamic` for Experiment 1, `inter` or `intra` for
 Experiment 3, and `deterministic` or `random` for Experiment 4.
 Experiment 4 can also use `--experiment4-handover off`
@@ -716,7 +751,7 @@ uses fixed-rate UDP to control the competing load. See [Peng et al., §V-B](http
 | 6 | **Overlapping paths.** Red adds a path through both bottlenecks at 30 s. Blue already uses one separate subflow on each. | Group and aggregate goodput, link utilisation and payload on Red's added path. See the [Pareto benchmark setup](#experiment-6--shared-bottleneck-pareto-benchmark). |
 
 Experiments 1–5 compare MPOrb, OLIA, BALIA, uncoupled OrbCC,
-uncoupled LeoCC and uncoupled SaTCP. The plots label the `Omega` controller MPOrb. Each benchmark
+uncoupled LeoCC and uncoupled SaTCP. MPOrb runs `OmegaPlus`. Each benchmark
 uses one controller throughout each run and the same `defaultCwnd` scheduler
 for every controller. Starts are staggered within 1–2 s and matched across
 controllers along with routes and outages. The default is five trials per
@@ -798,10 +833,12 @@ each connection's goodput by its own feasible share first. R_fair divides
 the population standard deviation by the sum of the connection rates,
 and figures show `1 − R_fair`. All-idle bins are excluded from fairness.
 
-The numbered Omega benchmarks use 10% Delta shuffling, a shuffle gate of
-`U > 0.90` and a boost gate of `U < 0.95`, with the `defaultCwnd` scheduler.
-The shared-link Omega variant in Experiment 6 uses the same settings as Omega.
-Experiments A and B pin the historical 5% shuffle fraction and `0.75` gates.
+MPOrb (`OmegaPlus`) uses 10% Delta shuffling, a shuffle gate of `U > 0.90`
+and starter grants in every benchmark, Experiments A and B included, with the
+`defaultCwnd` scheduler. The earlier Omega, when requested, uses the same queue
+settings and a boost gate of `U < 0.95`. The shared-link variant in Experiment 6
+is built on the earlier Omega and uses these settings. In Experiments A and B,
+Delta and the earlier Omega keep the historical 5% shuffle fraction and `0.75` gates.
 
 Inputs, results, logs and bulk-transfer figures for new runs use
 `evaluation/omega-shuffle10-boost095/experimentX/<mode>/<duration>s/` beneath
@@ -1131,6 +1168,11 @@ python3 saveWorkloadRoutes.py
 python3 runExperimentWorkload.py --cores 25
 python3 plotExperimentWorkload.py
 ```
+
+The default matrix runs MPOrb (`OmegaPlus`), CUBIC uncoupled, OrbCC uncoupled,
+OLIA, BALIA and single-path OrbCC. MPOrb uses the tuned Delta queues from the
+evaluation. The matched diagnostics below keep the earlier Omega, which they
+were built to study.
 
 The route saver generates one 600 s EdgeDisjoint catalog with up to five
 core path ranks per pair per snapshot. Each K uses the first K ranks, and

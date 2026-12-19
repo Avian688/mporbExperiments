@@ -32,7 +32,7 @@ from workloadTopology import (
 
 
 PROTOCOLS = {
-    'Omega': leo.PROTOCOLS['Omega'],
+    'OmegaPlus': leo.PROTOCOLS['OmegaPlus'],
     'CubicUncoupled': leo.PROTOCOLS['CubicUncoupled'],
     'OrbUncoupled': leo.PROTOCOLS['OrbUncoupled'],
     'OLIA': ('MpTcp', 'MpTcpOlia', 'OLIA'),
@@ -41,8 +41,9 @@ PROTOCOLS = {
 }
 SUBFLOW_COUNTS = tuple(range(1, PATH_COUNT + 1))
 DEFAULT_WORKLOAD_SEEDS = tuple(range(DEFAULT_WORKLOAD_SEED, DEFAULT_WORKLOAD_SEED + 5))
+# The diagnostics replay earlier Omega investigations, so they keep the earlier Omega.
 DIAGNOSTIC_PROTOCOLS = ('Omega', 'OrbUncoupled')
-DIAGNOSTIC_ONLY_PROTOCOLS = {name: leo.PROTOCOLS[name] for name in ('Alpha', 'Delta')}
+DIAGNOSTIC_ONLY_PROTOCOLS = {name: leo.PROTOCOLS[name] for name in ('Alpha', 'Delta', 'Omega')}
 WINDOW_TRACE_PROTOCOLS = ('Alpha', 'Delta', 'Omega')
 WINDOW_TRACE_FLOWS_PER_INTERVAL = 2
 WINDOW_TRACE_FOLDER = 'window_updates'
@@ -213,8 +214,7 @@ def case_config(protocol, k, workload_seed):
     for host in ('satellite', 'groundStation', 'userTerminal'):
         queue = f'*.{host}[*].ppp[*].queue'
         lines.append(f'{queue}.typename = "{queue_type}"')
-        if shuffle:
-            lines.extend((f'{queue}.deltaShuffleFraction = {shuffle:g}', f'{queue}.deltaShuffleInterval = 0s'))
+        lines.extend(leo.delta_queue_lines(queue, protocol))
     return lines
 
 
@@ -537,7 +537,8 @@ def main(argv=None):
         if set(protocols) - set(allowed) or set(args.ks or ()) - set(diagnostic_ks):
             parser.error(f'--diagnostic supports {", ".join(allowed)} at K={", ".join(map(str, diagnostic_ks))}')
     elif set(protocols) & DIAGNOSTIC_ONLY_PROTOCOLS.keys():
-        parser.error('Alpha and Delta require --layout eastbound76 --offered-mbps 520 --diagnostic')
+        parser.error('Alpha, Delta and the earlier Omega run only in diagnostics. Alpha and Delta also require '
+                     '--layout eastbound76 --offered-mbps 520 --diagnostic')
     if args.trace_window_updates and (not detailed_sender or set(protocols) - set(WINDOW_TRACE_PROTOCOLS)):
         parser.error('--trace-window-updates requires the eastbound76 diagnostic and --protocols Alpha, Delta or Omega')
     subflow_counts = args.ks or (diagnostic_ks if args.diagnostic else SUBFLOW_COUNTS)

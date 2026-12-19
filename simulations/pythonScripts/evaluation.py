@@ -16,11 +16,11 @@ NED = SIM_DIR.parent / 'src' / 'evaluation' / 'EvaluationDumbbell.ned'
 PARETO_NED = NED.with_name('EvaluationPareto.ned')
 PROTOCOLS = {
     'Delta': (*ORIGINAL_PROTOCOLS['Delta'][:2], 'Delta', COLOURS['Delta']),
-    'Omega': (*ORIGINAL_PROTOCOLS['Omega'][:2], 'MPOrb', COLOURS['Omega']),
+    'Omega': (*ORIGINAL_PROTOCOLS['Omega'][:2], 'MPOrb (earlier Omega)', COLOURS['Omega']),
     'OmegaSlope04': ('MpOrb', 'MpOrbOmega', 'MPOrb slope 0.4', COLOURS['OmegaSlope04']),
     'OmegaFlat90': ('MpOrb', 'MpOrbOmega', 'MPOrb flat 0.90', COLOURS['OmegaFlat90']),
     'OmegaBoost10': ('MpOrb', 'MpOrbOmegaBoost10', 'MPOrb 20% boost cap', COLOURS['OmegaBoost10']),
-    'OmegaPlus': ('MpOrb', 'MpOrbOmegaPlus', 'MPOrb Plus', COLOURS['OmegaPlus']),
+    'OmegaPlus': ('MpOrb', 'MpOrbOmegaPlus', 'MPOrb', COLOURS['OmegaPlus']),
     'OmegaStartup': ('MpOrb', 'MpOrbOmegaStartup', 'MPOrb startup', COLOURS['OmegaStartup']),
     'Alpha': (*ORIGINAL_PROTOCOLS['Alpha'][:2], 'Alpha', COLOURS['Alpha']),
     'OrbUncoupled': (*ORIGINAL_PROTOCOLS['OrbUncoupled'][:2], 'OrbCC uncoupled', COLOURS['OrbUncoupled']),
@@ -30,8 +30,24 @@ PROTOCOLS = {
     'BALIA': ('MpTcp', 'MpTcpBalia', 'BALIA', COLOURS['BALIA']),
     'OmegaNonEdgeDisjoint': ('MpOrb', 'MpOrbOmegaNonEdgeDisjoint', 'MPOrb shared-link', COLOURS['OmegaNonEdgeDisjoint']),
 }
-MAIN = ('Omega', 'OLIA', 'BALIA', 'OrbUncoupled', 'LeoCCUncoupled', 'SaTCPUncoupled')
-MECHANISMS = {'A': ('Delta', 'Omega'), 'B': ('OrbUncoupled', 'Alpha', 'Delta', 'Omega')}
+# Plots and tables show OmegaPlus, the newest model, as MPOrb. They leave out the earlier Omega controller and
+# its earlier startup variant. CSV summaries keep every controller.
+PLOT_HIDDEN = frozenset({'Omega', 'OmegaStartup'})
+
+
+def plotted(controllers, where):
+    """Controllers to plot, in order, without PLOT_HIDDEN. Warns when only hidden MPOrb results exist."""
+    controllers = list(dict.fromkeys(controllers))
+    shown = [controller for controller in controllers if controller not in PLOT_HIDDEN]
+    if 'Omega' in controllers and 'OmegaPlus' not in controllers:
+        print(f'{where}: no OmegaPlus results, so MPOrb is left out. Rerun with OmegaPlus to plot it.', flush=True)
+    return shown
+
+
+# MPOrb runs use OmegaPlus. The earlier Omega models run only when --protocols names them.
+MAIN = ('OmegaPlus', 'OLIA', 'BALIA', 'OrbUncoupled', 'LeoCCUncoupled', 'SaTCPUncoupled')
+EARLIER_PROTOCOLS = ('Omega', 'OmegaStartup')
+MECHANISMS = {'A': ('Delta', 'OmegaPlus'), 'B': ('OrbUncoupled', 'Alpha', 'Delta', 'OmegaPlus')}
 PARETO_PROTOCOLS = (*MAIN, 'Alpha', 'Delta', 'OmegaNonEdgeDisjoint')
 PARETO_JOIN = 30
 PARETO_ROUTES = 'pareto_routes.xml'

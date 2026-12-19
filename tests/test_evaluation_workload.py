@@ -87,7 +87,7 @@ class WorkloadEvaluationTests(unittest.TestCase):
         self.assertEqual((row['change_short_p95_ms'], row['change_goodput_mbps']), (-10, 10))
 
     def test_default_workload_suite_replays_identical_requests_across_k(self):
-        protocols = {'Omega', 'OmegaPlus', 'OLIA', 'BALIA', 'OrbUncoupled', 'SaTCPUncoupled', 'LeoCCUncoupled'}
+        protocols = {'OmegaPlus', 'OLIA', 'BALIA', 'OrbUncoupled', 'SaTCPUncoupled', 'LeoCCUncoupled'}
         argv = ['runEvaluationWorkload.py', '--step', 'generate', '--trials', '1', '--duration', '12']
         with (TemporaryDirectory() as directory, patch.object(workload, 'ROOT', Path(directory)),
               patch.object(sys, 'argv', argv), patch.object(workload, 'parallel') as parallel,
@@ -104,6 +104,7 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 self.assertTrue(all(s['drain_downloads'] and s['arrival_window_s'] == [2, 12] for s in specs))
                 ini = (manifest.parent / 'evaluation.ini').read_text()
                 self.assertNotIn('OmegaStartup', ini)
+                self.assertNotIn('tcpAlgorithmClass = "MpOrbOmega"', ini)
                 for spec in specs:
                     section = ini.split(f'[Config {spec["config"]}]\n')[1].split('[Config ')[0]
                     if spec['controller'] != 'OmegaPlus':
@@ -753,8 +754,8 @@ class WorkloadEvaluationTests(unittest.TestCase):
             specs = []
             for trial, finish in ((1, 2), (2, 1.5)):
                 spec = evaluation.scenario('1', 20, trial, duration=3, variant='static')
-                name = f'Omega_V20_Run{trial}'
-                spec.update(config=name, controller='Omega', arrivals='arrivals.csv',
+                name = f'OmegaPlus_V20_Run{trial}'
+                spec.update(config=name, controller='OmegaPlus', arrivals='arrivals.csv',
                             arrival_window_s=[0, 3], offered_mbps_by_pair=[20, 20, 20])
                 specs.append(spec)
                 (results / f'{name}.csv').write_text('start_s,end_s,pair_0_app_bytes,pair_1_app_bytes,'
@@ -838,11 +839,13 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 header = 'Downloads\ncompleted (%)'
                 self.assertNotIn(header, compact['colLabels'])
                 column = detail['colLabels'].index(header)
-                self.assertEqual([row[column] for row in detail['cellText']], ['50.000', '100.000'])
+                # Tables leave out the earlier Omega controller; runs.csv below still mixes both sources.
+                self.assertEqual([row[column] for row in detail['cellText']], ['100.000'])
             with (plots / relative / 'runs.csv').open(newline='') as stream:
                 rows = list(csv.DictReader(stream))
+            # Requested earlier controllers follow the default matrix.
             self.assertEqual([(row['config'], float(row['long_flow_mean_goodput_mbps'])) for row in rows],
-                             [(names[0], 24), (names[1], 16)])
+                             [(names[1], 16), (names[0], 24)])
             self.assertTrue((plots / relative / 'goodput.pdf').is_file())
             for filename in ('workload_summary_table.pdf', 'workload_breakdown_table.pdf'):
                 self.assertTrue((plots / relative / filename).is_file())

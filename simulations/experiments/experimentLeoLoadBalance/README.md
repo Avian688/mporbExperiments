@@ -19,7 +19,7 @@ python3 experimentLeoLoadBalance/runExperimentLeoLoadBalance.py --capture-only
 python3 experimentLeoLoadBalance/runExperimentLeoLoadBalance.py --cores 30
 
 # Check one run before the whole matrix.
-python3 experimentLeoLoadBalance/runExperimentLeoLoadBalance.py --protocols Omega --ks 2 --runs 1
+python3 experimentLeoLoadBalance/runExperimentLeoLoadBalance.py --protocols OmegaPlus --ks 2 --runs 1
 
 # Regenerate plots from existing extracted results.
 python3 experimentLeoLoadBalance/runExperimentLeoLoadBalance.py --start-step 4 --skip-generate --cores 30
@@ -67,8 +67,9 @@ when all matching receiver CSVs are available.
 
 ## Omega with 10% shuffling
 
-Select `Omega10` to run the existing Omega controller with a 10% shuffle
-fraction for K=1–5 and the same five start-time patterns. Use
+Select `Omega10` to run the earlier Omega controller with a 10% shuffle
+fraction for K=1–5 and the same five start-time patterns. Its heatmap also
+shows the earlier Omega, so select `Omega` too if those runs are missing. Use
 `--include-omega10` to add it to the standard matrix. From
 `simulations/pythonScripts`:
 

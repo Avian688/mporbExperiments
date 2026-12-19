@@ -28,14 +28,21 @@ OMEGA_10 = 'Omega10'
 PROTOCOLS = {
     'Alpha': ('MpOrb', 'MpOrbSemiCoupledAlpha', 'MPORB Alpha'),
     'Delta': ('MpOrb', 'MpOrbDelta', 'MPORB Delta'),
+    'OmegaPlus': ('MpOrb', 'MpOrbOmegaPlus', 'MPOrb'),
     'Omega': ('MpOrb', 'MpOrbOmega', 'MPORB Omega'),
     OMEGA_10: ('MpOrb', 'MpOrbOmega', 'MPORB Omega (10% shuffle)'),
     'CubicUncoupled': ('MpTcp', 'MpTcpMetaCubic', 'CUBIC uncoupled'),
     'OrbUncoupled': ('MpOrb', 'MpOrbUncoupled', 'OrbCC uncoupled'),
     'OrbSingle': ('Orbtcp', 'OrbtcpPintFlavour', 'OrbCC single path'),
 }
-DEFAULT_PROTOCOLS = tuple(protocol for protocol in PROTOCOLS if protocol != OMEGA_10)
-SHUFFLE_FRACTIONS = {'Delta': 0.05, 'Omega': 0.05, OMEGA_10: 0.10}
+# MPOrb runs use OmegaPlus. The earlier Omega and its 10% shuffle variant run only when requested.
+EARLIER_PROTOCOLS = ('Omega', OMEGA_10)
+DEFAULT_PROTOCOLS = tuple(protocol for protocol in PROTOCOLS if protocol not in EARLIER_PROTOCOLS)
+SHUFFLE_FRACTIONS = {'Delta': 0.05, 'Omega': 0.05, OMEGA_10: 0.10, 'OmegaPlus': 0.10}
+# OmegaPlus uses the evaluation's tuned Delta queues: a 10% budget above U = 0.90, grants to starting
+# subflows, and PINT counts of starting subflows.
+SHUFFLE_THRESHOLDS = {'OmegaPlus': 0.90}
+STARTER_GRANTS = frozenset({'OmegaPlus'})
 KS = (1, 2, 3, 4, 5)
 RUNS = (1, 2, 3, 4, 5)
 DURATION = 300
@@ -63,6 +70,19 @@ PAIRS = tuple(dict(pair=key, source_city=src_city, destination_city=dst_city,
               if 5 <= src < 10 and dst == src + 5)
 if len(PAIRS) != 5:
     raise ValueError('The shared route definitions must contain all five NY/UK pairs')
+
+
+def delta_queue_lines(queue, protocol):
+    """Delta shuffling settings for one queue path, or none when the protocol does not shuffle."""
+    shuffle = SHUFFLE_FRACTIONS.get(protocol)
+    if not shuffle:
+        return []
+    lines = [f'{queue}.deltaShuffleFraction = {shuffle:g}', f'{queue}.deltaShuffleInterval = 0s']
+    if protocol in SHUFFLE_THRESHOLDS:
+        lines.append(f'{queue}.deltaShuffleThreshold = {SHUFFLE_THRESHOLDS[protocol]:g}')
+    if protocol in STARTER_GRANTS:
+        lines += [f'{queue}.deltaGrantStarters = true', f'{queue}.pintCountStartingSubflows = true']
+    return lines
 
 
 def configurations(duration=DURATION, replay_start=0, *, include_omega10=False, protocols=None):
@@ -314,10 +334,8 @@ def generate(duration=DURATION, store=DEFAULT_STORE, replay_start=0):
             '**.ipv4.ip.kPathTcpPathGroup = -1', f'**.ipv4.ip.kPathTcpSubflows = {c["k"]}']
         shuffle = SHUFFLE_FRACTIONS.get(c['protocol'])
         for host in ('satellite', 'groundStation', 'userTerminal'):
-            transport += [f'*.{host}[*].ppp[*].queue.typename = "{"MpOrbDeltaQueue" if shuffle else "PintQueue"}"']
-            if shuffle:
-                transport += [f'*.{host}[*].ppp[*].queue.deltaShuffleFraction = {shuffle:g}',
-                              f'*.{host}[*].ppp[*].queue.deltaShuffleInterval = 0s']
+            transport += [f'*.{host}[*].ppp[*].queue.typename = "{"MpOrbDeltaQueue" if shuffle else "PintQueue"}"',
+                          *delta_queue_lines(f'*.{host}[*].ppp[*].queue', c['protocol'])]
         for pair, start in zip(PAIRS, c['starts']):
             src, dst = pair['source'], pair['destination']
             transport += [f'*.userTerminal[{src}].numApps = 1',

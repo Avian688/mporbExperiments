@@ -59,7 +59,9 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def generate(root, duration):
+def generate(root, duration, pair_filter=None, record_paths=False):
+    """Write the run inputs. pair_filter(source_site, destination_site) keeps a subset of the drawn pairs, which
+    keep their pair_id. record_paths also writes the nodes of each core pair's paths to paths.csv."""
     shared = runpy.run_path(str(SAMPLES_DIR / 'leosatellites/simulations/pythonScripts/routingExamples/generateRoutingExamples.py'))
     ground = [(name, *coords) for name, coords in shared['CITY_COORDINATES'].items()]
     ground.extend((row['Location Comment'], row['Latitude'], row['Longitude'])
@@ -69,10 +71,13 @@ def generate(root, duration):
     if len(sites) != 100 or len({site['site'] for site in sites}) != 100 or len(ground) != 100:
         raise ValueError('Expected 100 distinct terminal sites and the shared 100 gateway locations')
     pairs, population = select_pairs(sites)
+    pairs = [dict(pair_id=index, **pair) for index, pair in enumerate(pairs)
+             if pair_filter is None or pair_filter(sites[pair['source']], sites[pair['destination']])]
+    if not pairs:
+        raise ValueError('The pair filter keeps no pairs')
     write_csv(root / 'sites.csv', [dict(site_id=index, **site) for index, site in enumerate(sites)])
-    write_csv(root / 'pairs.csv', [dict(pair_id=index, **pair, source_site=sites[pair['source']]['site'],
-                                      destination_site=sites[pair['destination']]['site'])
-                                  for index, pair in enumerate(pairs)])
+    write_csv(root / 'pairs.csv', [dict(**pair, source_site=sites[pair['source']]['site'],
+                                      destination_site=sites[pair['destination']]['site']) for pair in pairs])
     (root / 'pairs.txt').write_text(''.join(f'{pair["source"]} {pair["destination"]}\n' for pair in pairs))
     metadata = dict(duration_s=duration, sample_interval_s=1, sample_offset_s=SAMPLE_OFFSET, k=K,
                     pair_seed=PAIR_SEED, site_count=len(sites), pair_count=len(pairs), population=population)
@@ -86,6 +91,7 @@ def generate(root, duration):
              f'*.configurator.numOfKPaths = {K}',
              '*.configurator.pairFile = "pairs.txt"', '*.configurator.sampleFile = "samples.csv"',
              '*.configurator.attachmentFile = "attachments.csv"',
+             *(['*.configurator.pathFile = "paths.csv"'] if record_paths else []),
              f'*.configurator.sampleOffset = {SAMPLE_OFFSET}s', '*.configurator.sampleInterval = 1s',
              '*.channelConstructor.userTerminalUpdateInterval = 15s', '*.channelConstructor.dataRate = 100Mbps',
              '*.channelConstructor.queueSize = 300', '*.userTerminal[*].numApps = 0',
@@ -126,19 +132,23 @@ def command():
             *(argument for library in libraries for argument in ('-l', str(library)))]
 
 
-def simulate(root, duration):
+def simulate(root, duration, pair_filter=None, record_paths=False):
     with tempfile.TemporaryDirectory(prefix='run-', dir=root) as temporary:
         stage = Path(temporary)
-        generate(stage, duration)
+        generate(stage, duration, pair_filter, record_paths)
         log_path = root / 'simulation.log'
         print(f'Simulating {duration} s. Log at {log_path}', flush=True)
         with log_path.open('w', encoding='utf-8') as log:
             process = subprocess.run(command(), cwd=stage, stdout=log, stderr=subprocess.STDOUT)
         if process.returncode:
             raise RuntimeError(f'Path availability run failed. See {log_path}')
-        with (stage / 'samples.csv').open('rb') as source, gzip.open(stage / 'samples.csv.gz', 'wb', compresslevel=3) as output:
-            shutil.copyfileobj(source, output)
-        for name in ('study.ini', 'pairs.txt', 'sites.csv', 'pairs.csv', 'study.json', 'attachments.csv', 'samples.csv.gz'):
+        outputs = ['samples'] + (['paths'] if record_paths else [])
+        for name in outputs:
+            with (stage / f'{name}.csv').open('rb') as source, \
+                    gzip.open(stage / f'{name}.csv.gz', 'wb', compresslevel=3) as output:
+                shutil.copyfileobj(source, output)
+        for name in ('study.ini', 'pairs.txt', 'sites.csv', 'pairs.csv', 'study.json', 'attachments.csv',
+                     *(f'{name}.csv.gz' for name in outputs)):
             (stage / name).replace(root / name)
 
 

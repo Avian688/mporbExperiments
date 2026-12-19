@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from evaluation import PROTOCOLS, ROOT, SWEEP_LABELS
+from evaluation import PROTOCOLS, ROOT, SWEEP_LABELS, plotted
 from experiments import SIM_DIR
 from plotStyle import MARKERS, RTT_SIZE, errorbar, panel_figure, plot_style, save_figure, top_legend
 
@@ -755,7 +755,7 @@ def bandwidth_epochs(spec, trace):
         yield row
 
 
-def plot_dynamic_bandwidth(plt, output, root, specs):
+def plot_dynamic_bandwidth(plt, output, root, specs, shown):
     rows = []
     per_trial = defaultdict(list)
     timelines = defaultdict(list)
@@ -773,10 +773,13 @@ def plot_dynamic_bandwidth(plt, output, root, specs):
         summary = {metric: finite_mean([epoch[metric] for epoch in epochs]) for metric, _ in panels}
         groups[controller, capacity].append(dict(summary, controller=controller, value=capacity, trial=trial))
     write_csv(output / 'runs.csv', [row for trials in groups.values() for row in trials])
+    groups = {key: trials for key, trials in groups.items() if key[0] in shown}
     references = [dict(value=capacity, ideal=[(capacity + 200) / 3] * 3)
                   for capacity in sorted({capacity for _, capacity in groups})]
     series = {}
     for controller, trials in timelines.items():
+        if controller not in shown:
+            continue
         rates = finite_mean(trials)
         series[controller] = np.arange(len(rates)) + .5, dict(a_mbps=rates[:, 0], aggregate_mbps=rates.sum(axis=1))
     duration = specs[0]['duration']
@@ -788,7 +791,7 @@ def plot_dynamic_bandwidth(plt, output, root, specs):
                      {'a_mbps': changes, 'aggregate_mbps': changes})
 
 
-def plot_pareto(plt, output, reports):
+def plot_pareto(plt, output, reports, shown):
     metrics = {
         'blue_goodput': 'Blue goodput (Mbps)',
         'red_goodput': 'Red goodput (Mbps)',
@@ -822,6 +825,8 @@ def plot_pareto(plt, output, reports):
     for index, (filename, ylabel) in enumerate(metrics.items()):
         fig, ax = plt.subplots(figsize=RTT_SIZE)
         for controller, averages in traces.items():
+            if controller not in shown:
+                continue
             _, _, label, colour = PROTOCOLS[controller]
             ax.stairs(averages[:, index], edges, baseline=None, color=colour,
                       linewidth=.75, linestyle=line_styles.get(controller, '-'), label=label)
@@ -841,8 +846,9 @@ def plot(root, specs):
 
     output = SIM_DIR / 'plots' / 'evaluation' / root.relative_to(ROOT)
     output.mkdir(parents=True, exist_ok=True)
+    shown = set(plotted((spec['controller'] for spec in specs), output))
     if specs[0]['variant'] == 'dynamic':
-        plot_dynamic_bandwidth(plt, output, root, specs)
+        plot_dynamic_bandwidth(plt, output, root, specs, shown)
         print(f'Plots and summaries: {output}', flush=True)
         return
     reports = [load_report(root, spec) for spec in specs]
@@ -850,14 +856,15 @@ def plot(root, specs):
     groups = defaultdict(list)
     by_value = defaultdict(list)
     for report in reports:
-        groups[report.spec['controller'], report.spec['value']].append(report.summary)
-        by_value[report.spec['value']].append(report)
+        if report.spec['controller'] in shown:
+            groups[report.spec['controller'], report.spec['value']].append(report.summary)
+            by_value[report.spec['value']].append(report)
     write_csv(output / 'runs.csv', [report.summary for report in reports])
     for table in ('connections', 'subflows', 'links', 'events', 'event_subflows'):
         write_csv(output / f'{table}.csv', tagged_rows(reports, table))
     with plot_style():
         if number == '6':
-            plot_pareto(plt, output, reports)
+            plot_pareto(plt, output, reports, shown)
             print(f'Plots and summaries: {output}', flush=True)
             return
         sweep_plot(plt, output, number, groups, specs)
