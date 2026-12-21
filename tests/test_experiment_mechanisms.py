@@ -58,8 +58,7 @@ class MechanismTests(unittest.TestCase):
 
     def test_settings_come_before_the_generated_lines_they_replace(self):
         specs = {spec['mechanism_variant']: spec for spec in mechanisms.build_matrix('M1', trials=1)}
-        for variant, key in (('NoStartup', '**.tcp.omegaJumpStart'), ('NoReclaim', '**.tcp.omegaReclaimGain'),
-                             ('NoGrants', '.deltaGrantStarters')):
+        for variant, key in (('NoStartup', '**.tcp.omegaJumpStart'), ('NoReclaim', '**.tcp.omegaReclaimGain')):
             lines = mechanisms.config_lines(specs[variant])
             matches = [line for line in lines if line.split(' = ')[0].endswith(key)]
             self.assertTrue(matches[0].endswith(('= 0', '= false')), (variant, matches))
@@ -94,7 +93,7 @@ class MechanismTests(unittest.TestCase):
             self.assertEqual(json.loads((root / 'matrix.json').read_text())[0]['names'], ['A', 'B'])
         with contextlib.redirect_stdout(io.StringIO()) as output:
             runner.main(['--dry-run', '--trials', '1'])
-        self.assertIn('18 mechanism runs selected', output.getvalue())
+        self.assertIn('20 mechanism runs selected', output.getvalue())
         self.assertIn('M2rtt', output.getvalue())
 
     def test_fair_share_follows_joins_and_leaves(self):
@@ -102,6 +101,17 @@ class MechanismTests(unittest.TestCase):
         self.assertAlmostEqual(mechanisms.fair_share('M1', 'J3', 45), 200 / 6)
         self.assertIsNone(mechanisms.fair_share('M1', 'J3', 70))
         self.assertEqual(mechanisms.fair_share('M3', 'S', 30), 50)
+        self.assertEqual(mechanisms.fair_share('M0', 'S', 5), 200)
+        self.assertIsNone(mechanisms.fair_share('M0', 'S', .5))
+
+    def test_startup_experiment_uses_a_100_ms_rtt_and_bold_distinct_colours(self):
+        spec = mechanisms.build_matrix('M0', trials=1, variants=['NoStartup'])[0]
+        lines = mechanisms.config_lines(spec)
+        self.assertIn('*.rttMs = [[100, 100]]', lines)
+        self.assertIn('*.left[0].ppp[0].queue.packetCapacity = 1042', lines)
+        self.assertEqual(lines[lines.index('[Config NoStartup_Run1]') + 1], '**.tcp.omegaJumpStart = 0')
+        colours = [colour for _, _, colour, _ in mechanisms.VARIANTS.values()]
+        self.assertEqual(len(set(colours)), len(colours))
 
     def test_plots_and_metrics_from_recorded_bins(self):
         with TemporaryDirectory() as directory:
@@ -136,7 +146,7 @@ class MechanismTests(unittest.TestCase):
     def test_m1_and_m3_figures_and_metrics(self):
         with TemporaryDirectory() as directory:
             root, output = Path(directory) / 'runs', Path(directory) / 'plots'
-            for experiment in ('M1', 'M3'):
+            for experiment in ('M0', 'M1', 'M3'):
                 matrix = mechanisms.build_matrix(experiment, trials=1, variants=['OmegaPlus', 'NoReclaim', 'Alpha'])
                 for spec in matrix:
                     starts = dict(zip(spec['names'], spec['starts']))
@@ -153,6 +163,10 @@ class MechanismTests(unittest.TestCase):
             for name in ('timeline_OmegaPlus', 'events', 'cwnd'):
                 self.assertTrue((output / 'M1' / f'{name}.pdf').is_file())
             self.assertTrue((output / 'M3' / 'goodput.pdf').is_file())
+            self.assertTrue((output / 'M0' / 'goodput.pdf').is_file())
+            with (output / 'M0' / 'metrics.csv').open() as stream:
+                row = next(csv.DictReader(stream))
+            self.assertLess(float(row['Links 90% full (s)']), .5)
             with (output / 'M1' / 'metrics.csv').open() as stream:
                 row = next(csv.DictReader(stream))
             self.assertAlmostEqual(float(row['Jain after leave']), 1, places=3)

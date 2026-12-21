@@ -54,7 +54,7 @@ K-path recomputation is performed for smaller K.
 
 Queues are PINT with 300-packet capacity and the shared 100 Mbps links. Delta
 uses `MpOrbDeltaQueue` with shuffle fraction 0.05. MPOrb uses it with the
-evaluation's tuned settings: fraction 0.10, threshold 0.90 and starter grants.
+evaluation's tuned settings: fraction 0.10, threshold 0.90 and starter counting.
 The earlier Omega (`MpOrbOmega`, fraction 0.05) runs only in the load-balance
 replay when `--protocols Omega` selects it. This configures
 telemetry but **does not record network-internal data**. Other settings match

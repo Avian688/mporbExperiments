@@ -64,13 +64,14 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 self.assertIn('deltaShuffleThreshold = 0.9', section)
                 common = [line.replace(spec['config'], 'CASE') for line in section.splitlines()
                           if line and not any(key in line for key in ('tcpAlgorithmClass', 'omegaBoost',
-                              'omegaJumpStart', 'omegaReclaim', 'deltaGrantStarters', 'pintCountStartingSubflows'))]
+                              'omegaJumpStart', 'omegaReclaim', 'pintCountStartingSubflows'))]
                 if shared is None:
                     shared = common
                 self.assertEqual(common, shared)
                 if controller in ('Delta', 'OmegaPlus'):
                     self.assertNotIn('omegaBoost', section)
-                    self.assertEqual('deltaGrantStarters = true' in section, controller == 'OmegaPlus')
+                    self.assertEqual('pintCountStartingSubflows = true' in section, controller == 'OmegaPlus')
+                    self.assertNotIn('deltaGrantStarters', section)
                     continue
                 self.assertIn('omegaBoostThreshold = 0.9', section)
                 self.assertIn('omegaBoostTarget = 0.9', section)
@@ -117,8 +118,9 @@ class WorkloadEvaluationTests(unittest.TestCase):
                     self.assertIn('omegaReclaimGain = 0.3', section)
                     self.assertIn('omegaReclaimCap = 0.5', section)
                     n = 3 if spec['variant'] == 'dynamic' else len(spec['capacities'])
-                    for field in ('deltaGrantStarters = true', 'deltaShuffleThreshold = 0.9',
-                                  'deltaShuffleFraction = 0.10', 'deltaShuffleInterval = 0s'):
+                    self.assertNotIn('deltaGrantStarters', section)
+                    for field in ('deltaShuffleThreshold = 0.9', 'deltaShuffleFraction = 0.10',
+                                  'deltaShuffleInterval = 0s'):
                         self.assertEqual(section.count(field), n)
                     self.assertEqual(section.count('pintCountStartingSubflows = true'), n + (spec['experiment'] == '5'))
                 self.assertIn('*.workloadMetrics.arrivalCutoff = 12s', ini)

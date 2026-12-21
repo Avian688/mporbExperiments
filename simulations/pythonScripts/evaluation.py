@@ -326,7 +326,7 @@ def config_lines(spec, controller, *, workload=False):
                 lines += [f'{queue}.deltaShuffleFraction = {shuffle_fraction}', f'{queue}.deltaShuffleInterval = 0s',
                           f'{queue}.deltaShuffleThreshold = {shuffle_threshold:g}']
                 if plus:
-                    lines += [f'{queue}.deltaGrantStarters = true', f'{queue}.pintCountStartingSubflows = true']
+                    lines.append(f'{queue}.pintCountStartingSubflows = true')
     if experiment == '5':
         # A's two ranks share this forward link. Give OrbCC the bottleneck
         # telemetry here without enabling a second Delta shuffler.

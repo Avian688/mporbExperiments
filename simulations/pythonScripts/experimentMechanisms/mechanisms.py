@@ -3,7 +3,8 @@
 Each experiment isolates one group of OmegaPlus mechanisms on the evaluation dumbbell, without outages or route
 changes:
 
-* M1, join and leave: startup, starter grants and reclaim.
+* M0, startup on empty links at 100 ms RTT: startup alone.
+* M1, join and leave: startup and reclaim.
 * M2, shift off a shared link: Delta shuffling. M2rtt repeats it with unequal RTTs.
 * M3, shared bottleneck: Alpha and starter counting.
 
@@ -32,18 +33,17 @@ JITTER = .1
 SHUFFLE_FRACTION = .10
 SHUFFLE_THRESHOLD = evaluation.OMEGA_SHUFFLE_THRESHOLD
 
-# Variant: (controller, label, colour, ini settings that switch a mechanism off).
+# Variant: (controller, label, colour, ini settings that switch a mechanism off). Each variant keeps one bold
+# colour in every mechanism figure. MPOrb and Alpha keep their colours from the other figures.
 VARIANTS = {
     'OmegaPlus': ('OmegaPlus', 'MPOrb', evaluation.COLOURS['OmegaPlus'], ()),
-    'NoStartup': ('OmegaPlus', 'MPOrb without startup', '#1674D1', ('**.tcp.omegaJumpStart = 0',)),
-    'NoReclaim': ('OmegaPlus', 'MPOrb without reclaim', '#00876C', ('**.tcp.omegaReclaimGain = 0',)),
-    'NoGrants': ('OmegaPlus', 'MPOrb without starter grants', '#8B47A5',
-                 ('*.left[*].ppp[0].queue.deltaGrantStarters = false',)),
-    'NoCounting': ('OmegaPlus', 'MPOrb without starter counting', '#1674D1',
+    'NoStartup': ('OmegaPlus', 'MPOrb without startup', '#0055D4', ('**.tcp.omegaJumpStart = 0',)),
+    'NoReclaim': ('OmegaPlus', 'MPOrb without reclaim', '#E3001B', ('**.tcp.omegaReclaimGain = 0',)),
+    'NoCounting': ('OmegaPlus', 'MPOrb without starter counting', '#F2C200',
                    ('*.left[*].ppp[0].queue.pintCountStartingSubflows = false',)),
-    'Delta': ('Delta', 'Delta', evaluation.COLOURS['Delta'], ()),
+    'Delta': ('Delta', 'Delta', '#8E24AA', ()),
     'Alpha': ('Alpha', 'Alpha', evaluation.COLOURS['Alpha'], ()),
-    'OrbUncoupled': ('OrbUncoupled', 'OrbCC uncoupled', evaluation.COLOURS['OrbUncoupled'], ()),
+    'OrbUncoupled': ('OrbUncoupled', 'OrbCC uncoupled', '#4D4D4D', ()),
 }
 
 
@@ -53,11 +53,16 @@ def connection(name, lanes, start, *, rtts=None, stop=None):
 
 # fair lists (time, {connection: max-min rate in Mb/s}) from that time on.
 EXPERIMENTS = {
+    'M0': dict(
+        title='Startup on empty links', duration=12, capacities=[100, 100],
+        connections=[connection('S', [0, 1], 1, rtts=[100, 100])],
+        variants=('OmegaPlus', 'NoStartup', 'OrbUncoupled'),
+        fair=[(1, {'S': 200})]),
     'M1': dict(
         title='Join and leave', duration=90, capacities=[100, 100],
         connections=[connection('S1', [0, 1], 1), connection('S2', [0, 1], 15),
                      *(connection(f'J{i}', [0, 1], 30, stop=60) for i in range(1, 5))],
-        variants=('OmegaPlus', 'NoStartup', 'NoReclaim', 'NoGrants', 'Delta', 'OrbUncoupled'),
+        variants=('OmegaPlus', 'NoStartup', 'NoReclaim', 'Delta', 'OrbUncoupled'),
         fair=[(1, {'S1': 200}), (15, {'S1': 100, 'S2': 100}),
               (30, {name: 200 / 6 for name in ('S1', 'S2', 'J1', 'J2', 'J3', 'J4')}),
               (60, {'S1': 100, 'S2': 100})]),

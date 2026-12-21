@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate, run and plot the MPOrb mechanism experiments (M1, M2, M2rtt and M3)."""
+"""Generate, run and plot the MPOrb mechanism experiments (M0, M1, M2, M2rtt and M3)."""
 
 import argparse
 import signal

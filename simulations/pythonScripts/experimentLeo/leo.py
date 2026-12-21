@@ -39,10 +39,10 @@ PROTOCOLS = {
 EARLIER_PROTOCOLS = ('Omega', OMEGA_10)
 DEFAULT_PROTOCOLS = tuple(protocol for protocol in PROTOCOLS if protocol not in EARLIER_PROTOCOLS)
 SHUFFLE_FRACTIONS = {'Delta': 0.05, 'Omega': 0.05, OMEGA_10: 0.10, 'OmegaPlus': 0.10}
-# OmegaPlus uses the evaluation's tuned Delta queues: a 10% budget above U = 0.90, grants to starting
-# subflows, and PINT counts of starting subflows.
+# OmegaPlus uses the evaluation's tuned Delta queues: a 10% budget above U = 0.90, and PINT counts of
+# starting subflows.
 SHUFFLE_THRESHOLDS = {'OmegaPlus': 0.90}
-STARTER_GRANTS = frozenset({'OmegaPlus'})
+STARTER_COUNTING = frozenset({'OmegaPlus'})
 KS = (1, 2, 3, 4, 5)
 RUNS = (1, 2, 3, 4, 5)
 DURATION = 300
@@ -80,8 +80,8 @@ def delta_queue_lines(queue, protocol):
     lines = [f'{queue}.deltaShuffleFraction = {shuffle:g}', f'{queue}.deltaShuffleInterval = 0s']
     if protocol in SHUFFLE_THRESHOLDS:
         lines.append(f'{queue}.deltaShuffleThreshold = {SHUFFLE_THRESHOLDS[protocol]:g}')
-    if protocol in STARTER_GRANTS:
-        lines += [f'{queue}.deltaGrantStarters = true', f'{queue}.pintCountStartingSubflows = true']
+    if protocol in STARTER_COUNTING:
+        lines.append(f'{queue}.pintCountStartingSubflows = true')
     return lines
 
 

@@ -130,7 +130,7 @@ class LeoTests(unittest.TestCase):
         for text in (section, workload_section):
             self.assertIn('tcpAlgorithmClass = "MpOrbOmegaPlus"', text)
             for field in ('typename = "MpOrbDeltaQueue"', 'deltaShuffleFraction = 0.1\n',
-                          'deltaShuffleThreshold = 0.9\n', 'deltaGrantStarters = true',
+                          'deltaShuffleThreshold = 0.9\n',
                           'pintCountStartingSubflows = true'):
                 self.assertEqual((text + '\n').count(field), 3, (field, text[:80]))
         delta = '\n'.join(workload.case_config('OrbUncoupled', 2, 1))
@@ -173,7 +173,8 @@ class LeoTests(unittest.TestCase):
         # Only OmegaPlus uses a 10% shuffle in the standard file.
         plus = [c for c in matrix if c['protocol'] == 'OmegaPlus']
         self.assertEqual(standard_ini.count('deltaShuffleFraction = 0.1\n'), 3 * len(plus))
-        self.assertEqual(standard_ini.count('deltaGrantStarters = true\n'), 3 * len(plus))
+        self.assertEqual(standard_ini.count('pintCountStartingSubflows = true\n'), 3 * len(plus))
+        self.assertNotIn('deltaGrantStarters', standard_ini)
         variant_ini = leo.ini_file(variants[0]).read_text()
         self.assertIn(f'[Config {variants[0]["config"]}]', variant_ini)
         self.assertIn('tcpAlgorithmClass = "MpOrbOmega"', variant_ini)

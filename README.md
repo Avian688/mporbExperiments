@@ -5,7 +5,7 @@
 | Suite or experiment | What it measures |
 | --- | --- |
 | [Bulk-transfer evaluation](#mporb-evaluation) | Controlled MPOrb microbenchmarks. A and B isolate the utilisation boost and bandwidth shuffling. Experiments 1–6 compare controllers under asymmetric load, different subflow counts, RTT differences, changing route sharing, access limits and overlapping paths. |
-| [Mechanism experiments](#mechanism-experiments) | Short runs that switch off one OmegaPlus mechanism at a time: startup, starter grants and reclaim (M1), Delta (M2 and M2rtt), and Alpha and starter counting (M3). |
+| [Mechanism experiments](#mechanism-experiments) | Short runs that switch off one OmegaPlus mechanism at a time: startup (M0), startup and reclaim (M1), Delta (M2 and M2rtt), and Alpha and starter counting (M3). |
 | [Finite-download evaluation](#mporb-workload-evaluation) | Runs Experiments 1–6 with SpaceGEN Web object sizes and seeded arrivals to measure transfer completion time, goodput and fairness under finite demand. |
 | [LEO path availability](#leo-path-availability) | Measures how often 300 terminal pairs have 1–10 core edge-disjoint paths, and the propagation RTT overhead of those paths. |
 | [LEO web-search workload](#experimentworkload) | Evaluates finite downloads over the moving constellation. Includes the original `legacy` layout and two eastbound layouts with 72 and 76 pairs. |
@@ -174,13 +174,12 @@ the ordinary Alpha and congestion response. The old Omega boost is absent.
   on loss or on a path change. There is no round limit or mean-rate weight.
 * An established subflow reclaims W × min(0.3 × (0.95 / U − 1), 0.5)
   bytes. W is its last committed window. The candidate is independent of N.
-* Delta grants either sign to starters above U = 0.90. Each sign has a 10%
-  link-rate budget per average RTT. Positive corrections cannot grow an
-  application-limited window.
+* Delta treats starters like any other subflow and grants either sign above
+  U = 0.90. Each sign has a 10% link-rate budget per average RTT. Positive
+  corrections cannot grow an application-limited window.
 
 For manual configurations select `MpOrbOmegaPlus` with `MpOrbDeltaQueue`.
-Set `deltaGrantStarters = true` on Delta queues and
-`pintCountStartingSubflows = true` on forward PINT and Delta queues. This
+Set `pintCountStartingSubflows = true` on forward PINT and Delta queues. This
 counts each connection once for N and each starting TCP port pair within
 that connection once for S. The TCP defaults are `omegaJumpStart = 0.3`,
 `omegaReclaimGain = 0.3` and `omegaReclaimCap = 0.5`.
@@ -206,7 +205,7 @@ The startup candidate is weight × gain × link bandwidth × estimated base RTT
 divided by the number of starters. The default gain is 0.05. The candidate is
 limited to the room below the OrbCC fair window and competes with ordinary
 Omega growth by maximum. Congestion reductions still apply. Startup packets
-remain eligible for negative Delta corrections and skip positive grants.
+receive Delta corrections of either sign, like every other subflow.
 Each subflow exits startup on reaching the fair window, catching up on a busy
 link, a path change, recovery, or `omegaStartupRounds` committed updates
 (default 20, zero disables startup). The manual configuration records
@@ -713,18 +712,19 @@ is unique per attempt and keeps the previous log available for comparison.
 ## Mechanism experiments
 
 These experiments show what each OmegaPlus mechanism adds. They use the evaluation
-dumbbell with 100 Mb/s links, a 50 ms base RTT, a 1 BDP buffer, and no outages or
-route changes. Every connection in a run uses the same controller.
+dumbbell with 100 Mb/s links, a 50 ms base RTT (100 ms in M0), a 1 BDP buffer, and
+no outages or route changes. Every connection in a run uses the same controller.
 
 | Experiment | Setup | Mechanisms | Variants |
 | --- | --- | --- | --- |
-| M1, join and leave | Two links. Every connection has one subflow on each. S1 starts at 1 s and S2 at 15 s. J1–J4 join at 30 s and leave at 60 s. The run ends at 90 s. | Startup at 1 s, starter grants at 15 s, shared startup at 30 s, reclaim at 60 s | MPOrb, without startup, without reclaim, without starter grants, Delta, OrbCC uncoupled |
+| M0, startup on empty links | Two links with a 100 ms RTT. S starts alone at 1 s with one subflow on each. The run ends at 12 s. | Startup | MPOrb, without startup, OrbCC uncoupled |
+| M1, join and leave | Two links. Every connection has one subflow on each. S1 starts at 1 s and S2 at 15 s. J1–J4 join at 30 s and leave at 60 s. The run ends at 90 s. | Startup at 1 s, reclaim at 60 s | MPOrb, without startup, without reclaim, Delta, OrbCC uncoupled |
 | M2, shift off a shared link | Two links. A uses both from 1 s. B uses link 2 only from 20 s. The run ends at 80 s. Max-min gives 100 Mb/s each. | Delta shuffling | OrbCC uncoupled, Alpha, Delta, MPOrb |
 | M2rtt | M2 with a 20 ms RTT for A and 200 ms for B | Delta shuffling with unequal RTTs | As M2 |
 | M3, shared bottleneck | One link. S has one subflow from 1 s. M joins at 20 s with four subflows on the same link. The run ends at 60 s. | Alpha and starter counting | OrbCC uncoupled, Alpha, MPOrb, without starter counting |
 
 Each ablation switches off one mechanism with an ini setting:
-`omegaJumpStart = 0`, `omegaReclaimGain = 0`, `deltaGrantStarters = false` or
+`omegaJumpStart = 0`, `omegaReclaimGain = 0` or
 `pintCountStartingSubflows = false`. The settings go straight after each
 configuration header, because the first matching line wins. Every variant uses
 OmegaPlus's Delta queue settings: a 10% budget above U = 0.90. Starts are delayed
@@ -737,17 +737,20 @@ From `simulations/pythonScripts/experimentMechanisms`:
 python3 runExperimentMechanisms.py --cores 8
 ```
 
-This runs 90 simulations: five trials of 18 configurations. Use `--experiments`,
+This runs 100 simulations: five trials of 20 configurations. Use `--experiments`,
 `--variants` or `--trials` to select fewer, `--step plot` to replot and `--dry-run`
 to list the runs. Inputs and results go under `simulations/experiments/experimentMechanisms/<experiment>/`.
 Plots, `metrics.csv` and `summary.csv` go under `simulations/plots/experimentMechanisms/<experiment>/`.
 
 Lines show a 0.5 s trailing mean of the 100 ms bins. Variant comparisons average
-the trials, and dashed lines show the max-min share.
+the trials, and dashed lines show the max-min share. Each variant keeps one colour
+in every figure, and connection lines are black and grey.
 
-* M1: `timeline_OmegaPlus` shows the first trial. `events` compares variants
-  around each event, and `cwnd` shows S1's first subflow at its start and after
-  the leave. Metrics give the times to fill the links, for S2 and the joiners to
+* M0: `goodput` shows S for each variant. Metrics give the times for the links
+  to be 50% and 90% full, and drops in the first 10 s.
+* M1: `timeline_OmegaPlus` shows the first trial. Each `events` panel compares
+  MPOrb with the ablation for that event: without startup when S1 starts, and
+  without reclaim when J1–J4 leave. `cwnd` shows S1's first subflow at its start and after the leave. Metrics give the times to fill the links, for S2 and the joiners to
   reach 80% of their share and for the stayers to recover. They also give drops
   in the 2 s after each join and Jain's index.
 * M2 and M2rtt: `b_goodput` shows B against its max-min and per-subflow shares.
@@ -881,7 +884,7 @@ the population standard deviation by the sum of the connection rates,
 and figures show `1 − R_fair`. All-idle bins are excluded from fairness.
 
 MPOrb (`OmegaPlus`) uses 10% Delta shuffling, a shuffle gate of `U > 0.90`
-and starter grants in every benchmark, Experiments A and B included, with the
+and starter counting in every benchmark, Experiments A and B included, with the
 `defaultCwnd` scheduler. The earlier Omega, when requested, uses the same queue
 settings and a boost gate of `U < 0.95`. The shared-link variant in Experiment 6
 is built on the earlier Omega and uses these settings. In Experiments A and B,

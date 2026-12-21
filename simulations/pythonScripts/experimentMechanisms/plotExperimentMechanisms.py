@@ -3,6 +3,7 @@
 
 Lines use a 0.5 s trailing mean of the recorder's 100 ms bins. Variant comparisons average the trials; the M1
 timeline shows the first trial. Times to a threshold use the same trailing mean, so they do not look ahead.
+Each M1 event panel compares MPOrb with the one ablation that event tests.
 """
 
 import argparse
@@ -22,9 +23,9 @@ from plotStyle import RTT_SIZE, panel_figure, plot_style, save_figure, top_legen
 
 SMOOTH_BINS = 5
 FAIR_STYLE = dict(color='black', linestyle='--', linewidth=.75)
-CONNECTION_COLOURS = {'S1': '#0C5DA5', 'S2': '#FF2C00', 'A': '#0C5DA5', 'B': '#FF2C00',
-                      'S': '#0C5DA5', 'M': '#FF2C00'}
-JOINER_COLOUR = '#9E9E9E'
+# Connection lines are black and grey so they never read as a variant colour.
+CONNECTION_COLOURS = {'S1': 'black', 'S2': '#8C8C8C', 'S': 'black', 'M': '#8C8C8C'}
+JOINER_COLOUR = '#C8C8C8'
 
 
 def load_run(root, spec):
@@ -77,6 +78,17 @@ def jain(values):
     return float(values.sum() ** 2 / (len(values) * (values ** 2).sum())) if (values > 0).any() else math.nan
 
 
+def m0_metrics(run):
+    time, spec = run['time'], run['spec']
+    used = sum(run['links']) / sum(spec['capacities'])
+    start = spec['starts'][0]
+    return {
+        'Links 50% full (s)': first_time(time, used, .5, start),
+        'Links 90% full (s)': first_time(time, used, .9, start),
+        'Drops in first 10 s': float(sum(run['drops'])[(time > start) & (time <= start + 10)].sum()),
+    }
+
+
 def m1_metrics(run):
     time, goodput, spec = run['time'], run['goodput'], run['spec']
     starts = dict(zip(spec['names'], spec['starts']))
@@ -127,7 +139,7 @@ def m3_metrics(run):
     }
 
 
-METRICS = {'M1': m1_metrics, 'M2': m2_metrics, 'M2rtt': m2_metrics, 'M3': m3_metrics}
+METRICS = {'M0': m0_metrics, 'M1': m1_metrics, 'M2': m2_metrics, 'M2rtt': m2_metrics, 'M3': m3_metrics}
 
 
 def write_metrics(experiment, runs, output):
@@ -165,19 +177,33 @@ def mean_series(runs, values):
         return runs[0]['time'][:length], np.nanmean([s[:length] for s in series], axis=0)
 
 
-def fair_line(ax, experiment, name, start, end):
+def fair_line(ax, experiment, name, start, end, legend=True):
     time = np.linspace(start, end, 400)
     rates = np.array([fair_share(experiment, name, t) or np.nan for t in time], dtype=float)
-    ax.plot(time, rates, label='Max-min share', **FAIR_STYLE)
+    ax.plot(time, rates, label='Max-min share' if legend else '_nolegend_', **FAIR_STYLE)
 
 
-def variant_lines(ax, experiment, by_variant, values, start, end):
+def variant_lines(ax, experiment, by_variant, values, start, end, variants=None):
     for variant, runs in by_variant.items():
+        if variants is not None and variant not in variants:
+            continue
         time, mean = mean_series(runs, values)
         selected = (time >= start) & (time <= end)
         _, label, colour, _ = VARIANTS[variant]
         ax.plot(time[selected], smooth(mean)[selected], color=colour, label=label)
     ax.set_xlim(start, end)
+
+
+def plot_m0(plt, experiment, by_variant, output):
+    spec = next(iter(by_variant.values()))[0]['spec']
+    start, end = 0, spec['duration'] - 2
+    fig, ax = plt.subplots(figsize=RTT_SIZE)
+    variant_lines(ax, experiment, by_variant, lambda run: run['goodput']['S'], start, end)
+    fair_line(ax, experiment, 'S', start, end)
+    ax.set(ylim=(0, None), xlabel='Time (s)', ylabel='Goodput (Mb/s)')
+    top_legend(ax)
+    save_figure(fig, output / 'goodput')
+    plt.close(fig)
 
 
 def plot_m1(plt, experiment, by_variant, output):
@@ -197,18 +223,16 @@ def plot_m1(plt, experiment, by_variant, output):
     spec = reference['spec']
     starts = dict(zip(spec['names'], spec['starts']))
     stop = next(value for value in spec['stops'] if value is not None)
-    joiners = [name for name in spec['names'] if name.startswith('J')]
+    # Each event shows MPOrb against the ablation of the mechanism that acts there.
     panels = [
-        ('S1 starts', 'S1', lambda run: run['goodput']['S1'], round(starts['S1']) - 1),
-        ('S2 joins', 'S2', lambda run: run['goodput']['S2'], round(starts['S2']) - 1),
-        ('J1–J4 join', 'J1', lambda run: np.mean([run['goodput'][name] for name in joiners], axis=0),
-         round(starts['J1']) - 1),
-        ('J1–J4 leave', 'S1', lambda run: (run['goodput']['S1'] + run['goodput']['S2']) / 2, stop - 1),
+        ('S1 starts', 'S1', lambda run: run['goodput']['S1'], round(starts['S1']) - 1, 'NoStartup'),
+        ('J1–J4 leave', 'S1', lambda run: (run['goodput']['S1'] + run['goodput']['S2']) / 2, stop - 1, 'NoReclaim'),
     ]
     fig, axes = panel_figure(plt, 1, len(panels))
-    for ax, (title, fair_name, values, start) in zip(axes.flat, panels):
-        variant_lines(ax, experiment, by_variant, values, start, start + 12)
-        fair_line(ax, experiment, fair_name, start, start + 12)
+    for ax, (title, fair_name, values, start, ablation) in zip(axes.flat, panels):
+        variant_lines(ax, experiment, by_variant, values, start, start + 12, ('OmegaPlus', ablation))
+        # Label the reference once, on the last panel, so it comes after the variants in the legend.
+        fair_line(ax, experiment, fair_name, start, start + 12, legend=ax is axes.flat[-1])
         ax.set(title=title, ylim=(0, None), xlabel='Time (s)')
     axes[0, 0].set_ylabel('Goodput (Mb/s)')
     top_legend(axes)
@@ -216,8 +240,10 @@ def plot_m1(plt, experiment, by_variant, output):
     plt.close(fig)
 
     fig, axes = panel_figure(plt, 1, 2)
-    for ax, (title, start) in zip(axes.flat, (('S1 starts', round(starts['S1']) - 1), ('J1–J4 leave', stop - 1))):
-        variant_lines(ax, experiment, by_variant, lambda run: run['cwnd']['S1'][0] / 1e3, start, start + 12)
+    for ax, (title, start, ablation) in zip(axes.flat, (('S1 starts', round(starts['S1']) - 1, 'NoStartup'),
+                                                         ('J1–J4 leave', stop - 1, 'NoReclaim'))):
+        variant_lines(ax, experiment, by_variant, lambda run: run['cwnd']['S1'][0] / 1e3, start, start + 12,
+                      ('OmegaPlus', ablation))
         ax.set(title=title, ylim=(0, None), xlabel='Time (s)')
     axes[0, 0].set_ylabel('S1 rank 1 cwnd (kB)')
     top_legend(axes)
@@ -258,7 +284,7 @@ def plot_m3(plt, experiment, by_variant, output):
     plt.close(fig)
 
 
-PLOTS = {'M1': plot_m1, 'M2': plot_m2, 'M2rtt': plot_m2, 'M3': plot_m3}
+PLOTS = {'M0': plot_m0, 'M1': plot_m1, 'M2': plot_m2, 'M2rtt': plot_m2, 'M3': plot_m3}
 
 
 def plot(experiment, matrix, *, root=None, output=None):
