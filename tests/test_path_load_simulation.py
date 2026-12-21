@@ -1,0 +1,128 @@
+import csv
+import sys
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'simulations/pythonScripts/experimentPathAvailability'))
+
+import simulatePathLoad as sim  # noqa: E402
+
+
+def write_vector(path, rates):
+    """A vector file with one receiver thread per pair. rates[pair] lists bits/s at 11 s, 12 s, ..."""
+    lines = ['version 3', 'run test']
+    for pair in range(len(rates)):
+        lines.append(f'vector {pair} Net.userTerminal[{2 * pair + 1}].app[0].thread_{pair} goodput:vector ETV')
+    event = 0
+    for pair, values in enumerate(rates):
+        for second, value in enumerate(values, 11):
+            event += 1
+            lines.append(f'{pair}\t{event}\t{second}\t{value}')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('\n'.join(lines) + '\n')
+
+
+class PairsTest(unittest.TestCase):
+    def test_pairs_are_the_model_pairs_sent_from_the_americas(self):
+        pairs = sim.simulated_pairs()
+        self.assertEqual([pair['pair_id'] for pair in pairs],
+                         [200, 202, 203, 212, 215, 223, 227, 235, 237, 249, 261, 265, 267, 274, 279, 280, 285, 292])
+        for pair in pairs:
+            self.assertEqual(sim.REGIONS[pair['sender']['region']], 'Americas')
+            self.assertEqual(sim.REGIONS[pair['receiver']['region']], 'Europe')
+
+    def test_each_pair_has_its_own_terminals_and_a_ten_path_catalog(self):
+        layout = sim.layout(Path('unused'), sim.simulated_pairs())
+        self.assertEqual(len(layout.terminals), 36)
+        self.assertEqual(layout.route_pairs, tuple((2 * i, 2 * i + 1) for i in range(18)))
+        boston = [terminal for terminal in layout.terminals if terminal[0].startswith('Boston ')]
+        self.assertEqual(len(boston), 3)
+        self.assertEqual(len({terminal[1:] for terminal in boston}), 1)
+        definitions = sim.routing_definitions(layout)
+        self.assertEqual((definitions.PATH_COUNT, definitions.MAX_RTT_SPREAD_MS), (10, 1000))
+
+
+class InputsTest(unittest.TestCase):
+    def test_default_selection(self):
+        self.assertEqual([sim.case_name(*case) for case in sim.cases(sim.DEFAULT_PROTOCOLS, sim.DEFAULT_KS)],
+                         ['OrbSingle_K1', 'OrbUncoupled_K2', 'OrbUncoupled_K5', 'OmegaPlus_K2', 'OmegaPlus_K5'])
+
+    def test_cases_use_their_transport_and_queues(self):
+        starts = sim.start_times(18)
+        single = sim.case_lines('OrbSingle', 1, starts, 600)
+        uncoupled = sim.case_lines('OrbUncoupled', 5, starts, 600)
+        plus = sim.case_lines('OmegaPlus', 5, starts, 600)
+        self.assertIn('**.ipv4.ip.kPathTcpPathGroups = ""', single)
+        self.assertIn('*.userTerminal[0].app[0].typename = "TcpGoodputSessionApp"', single)
+        groups = ' '.join(map(str, range(18)))
+        for lines in (uncoupled, plus):
+            self.assertIn(f'**.ipv4.ip.kPathTcpPathGroups = "{groups}"', lines)
+            self.assertIn('**.ipv4.ip.kPathTcpSubflows = 5', lines)
+            self.assertIn('*.userTerminal[0].app[0].connectAddress = "userTerminal[1]"', lines)
+        self.assertIn('*.satellite[*].ppp[*].queue.typename = "PintQueue"', uncoupled)
+        self.assertFalse(any('deltaShuffle' in line for line in uncoupled))
+        self.assertIn('**.tcp.tcpAlgorithmClass = "MpOrbOmegaPlus"', plus)
+        self.assertIn('*.satellite[*].ppp[*].queue.typename = "MpOrbDeltaQueue"', plus)
+        self.assertIn('*.satellite[*].ppp[*].queue.pintCountStartingSubflows = true', plus)
+        # The first matching line wins, so each terminal's app count comes before the wildcard.
+        self.assertLess(plus.index('*.userTerminal[35].numApps = 1'), plus.index('*.userTerminal[*].numApps = 0'))
+
+    def test_only_receiver_goodput_is_recorded(self):
+        lines = sim.recording_lines()
+        enabled = [line for line in lines if line.endswith('= true')]
+        self.assertTrue(enabled and all('.goodput' in line for line in enabled))
+        self.assertLess(max(map(lines.index, enabled)), lines.index('**.vector-recording = false'))
+
+    def test_model_cases(self):
+        self.assertEqual(sim.model_case('OrbSingle', 1), 'shortest')
+        self.assertEqual(sim.model_case('OrbUncoupled', 3), 'uncoupled_k3')
+        self.assertEqual(sim.model_case('OmegaPlus', 5), 'balanced_k5')
+        self.assertIsNone(sim.model_case('Alpha', 5))
+
+
+class AnalysisTest(unittest.TestCase):
+    def test_samples_are_spread_over_whole_seconds(self):
+        rates = sim.second_rates([(1.5, 10.), (2.5, 20.), (3.5, 30.)], 1, 4)
+        self.assertEqual(rates.tolist(), [15, 25, 15])
+
+    def test_receiver_goodput_becomes_pair_rates(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'run.vec'
+            write_vector(path, [[50e6, 50e6], [100e6, 100e6]])
+            self.assertEqual(sim.pair_rates(path, 2, 10, 12).tolist(), [[.5, .5], [1, 1]])
+
+    def test_summary_ignores_seconds_the_model_leaves_out(self):
+        row = sim.summary_row('case', 'model', np.array([[.5, np.nan], [1, 1]]))
+        self.assertAlmostEqual(row['mean_min'], .75)
+        self.assertAlmostEqual(row['mean_total'], 1.25)
+
+    def test_analysis_writes_tables_and_compares_with_the_model(self):
+        pairs = [dict(pair_id=7, name='A–B'), dict(pair_id=9, name='C–D')]
+        selected = [('OrbSingle', 1), ('OmegaPlus', 2)]
+        with tempfile.TemporaryDirectory() as temporary:
+            root, model, plots = (Path(temporary) / name for name in ('run', 'model', 'plots'))
+            write_vector(sim.output(root, 'OrbSingle_K1', '.vec'), [[20e6] * 3, [80e6] * 3])
+            write_vector(sim.output(root, 'OmegaPlus_K2', '.vec'), [[50e6] * 3, [50e6] * 3])
+            model.mkdir()
+            with (model / 'load_model_pairs.csv').open('w', newline='') as target:
+                writer = csv.writer(target)
+                writer.writerow(['time_s', 'pair_id', 'pair', 'shortest', 'balanced_k2'])
+                for second in range(14):
+                    writer.writerows([[second, 7, 'A–B', .25, .5], [second, 9, 'C–D', .75, .5]])
+            with mock.patch.object(sim, 'model_root', lambda duration: model):
+                _, summary = sim.analyse(root, plots, 14, pairs, selected)
+            rows = {(row['case'], row['source']): row for row in summary}
+            self.assertAlmostEqual(rows['OrbSingle_K1', 'simulation']['mean_min'], .2)
+            self.assertAlmostEqual(rows['OmegaPlus_K2', 'simulation']['mean_jain'], 1)
+            self.assertAlmostEqual(rows['OrbSingle_K1', 'model']['mean_min'], .25)
+            for name in ('simulation_seconds.csv', 'simulation_pairs.csv', 'simulation_summary.csv',
+                         'simulation_rate_cdf_k2.pdf'):
+                self.assertTrue((plots / name).is_file(), name)
+
+
+if __name__ == '__main__':
+    unittest.main()

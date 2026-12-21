@@ -133,6 +133,7 @@ class Layout:
     snapshot_set: str
     pairs: tuple[tuple[int, int], ...]
     default_offered_mbps: float = DEFAULT_OFFERED_MBPS
+    path_count: int = PATH_COUNT
 
     @property
     def route_pairs(self):
@@ -184,7 +185,7 @@ def routing_definitions(layout):
         for source, destination in layout.route_pairs
     )
     generator.K_PATH_SNAPSHOT_SET = layout.snapshot_set
-    generator.PATH_COUNT = PATH_COUNT
+    generator.PATH_COUNT = layout.path_count
     return generator
 
 

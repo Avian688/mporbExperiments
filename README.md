@@ -7,7 +7,7 @@
 | [Bulk-transfer evaluation](#mporb-evaluation) | Controlled MPOrb microbenchmarks. A and B isolate the utilisation boost and bandwidth shuffling. Experiments 1–6 compare controllers under asymmetric load, different subflow counts, RTT differences, changing route sharing, access limits and overlapping paths. |
 | [Mechanism experiments](#mechanism-experiments) | Short runs that switch off one OmegaPlus mechanism at a time: startup (M0), startup and reclaim (M1), Delta (M2 and M2rtt), and Alpha and starter counting (M3). |
 | [Finite-download evaluation](#mporb-workload-evaluation) | Runs Experiments 1–6 with SpaceGEN Web object sizes and seeded arrivals to measure transfer completion time, goodput and fairness under finite demand. |
-| [LEO path availability](#leo-path-availability) | Measures how often 300 terminal pairs have 1–10 core edge-disjoint paths, and the propagation RTT overhead of those paths. |
+| [LEO path availability](#leo-path-availability) | Measures how often 300 terminal pairs have 1–10 core edge-disjoint paths, and the propagation RTT overhead of those paths. Models and simulates how 18 Americas–Europe pairs share links. |
 | [LEO web-search workload](#experimentworkload) | Evaluates finite downloads over the moving constellation. Includes the original `legacy` layout and two eastbound layouts with 72 and 76 pairs. |
 | [ExperimentLeo](simulations/experiments/experimentLeo/README.md) | Five persistent US–UK downloads on the constellation for 300 s. Compares controllers and subflow counts using saved routes. |
 | [ExperimentLeoLoadBalance](simulations/experiments/experimentLeoLoadBalance/README.md) | Replays 70 s of the same five-pair scenario to measure goodput and connection fairness during changing contention. |
@@ -139,6 +139,49 @@ python modelPathLoad.py
 ```
 
 Use `--step model` to rerun only the model on an existing run.
+
+### Link sharing simulation
+
+`simulatePathLoad.py` runs the model's 18 Americas–Europe pairs as TCP
+simulations on the constellation. Each pair sends one backlogged connection
+from its Americas site to its Europe site, starting between 1 and 2 s. Every
+pair has its own two terminals, so pairs from the same city still have their
+own access links, as in the model. Every link runs at 100 Mb/s with
+300-packet PINT queues. Routes come from a saved catalog of up to ten
+edge-disjoint paths per pair, with no practical RTT limit, as in the model.
+The runs are:
+
+- OrbCC on the shortest path;
+- uncoupled OrbCC on the first K paths;
+- MPOrb on the first K paths.
+
+K defaults to 2 and 5, which gives five simulations. `--ks` picks from 2 to 5,
+and `--protocols` can add Alpha or Delta. Receivers record goodput only. The
+measurement window runs from 10 s to the last second.
+
+Figures and tables go under
+`simulations/plots/experimentPathAvailability/simulation-600s`.
+`simulation_rate_cdf_k<K>.pdf` plots each pair's goodput over all
+pair-seconds, as a fraction of its access link. Solid lines are simulated.
+Dashed lines are the model's shortest-path, uncoupled and ideal balancing
+rates for the same seconds. They appear once `modelPathLoad.py` has run for
+the same duration. `simulation_seconds.csv` gives Jain's index, the minimum
+and the total rate in each second. `simulation_pairs.csv` gives every pair's
+rate. `simulation_summary.csv` gives the means for each run and its model case.
+
+The first step saves routes for the 36 terminals. It reuses primary routes
+from `leosatellites/simulations/leoSaves` when they cover the duration.
+`--primary-store` names another store, such as the Eastbound workload's
+`../../experiments/experimentWorkload/eastbound/results/routes`. Otherwise one
+route-only simulation generates them. Build `orbtcp`, `mptcp` and `mporb`
+first, then run from `simulations/pythonScripts/experimentPathAvailability`:
+
+```bash
+python simulatePathLoad.py --cores 5
+```
+
+`--step routes`, `--step simulate` or `--step analyse` runs one stage.
+`--duration 20` makes a short check run.
 
 ## OmegaPlus
 
