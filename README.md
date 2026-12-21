@@ -5,6 +5,7 @@
 | Suite or experiment | What it measures |
 | --- | --- |
 | [Bulk-transfer evaluation](#mporb-evaluation) | Controlled MPOrb microbenchmarks. A and B isolate the utilisation boost and bandwidth shuffling. Experiments 1–6 compare controllers under asymmetric load, different subflow counts, RTT differences, changing route sharing, access limits and overlapping paths. |
+| [Mechanism experiments](#mechanism-experiments) | Short runs that switch off one OmegaPlus mechanism at a time: startup, starter grants and reclaim (M1), Delta (M2 and M2rtt), and Alpha and starter counting (M3). |
 | [Finite-download evaluation](#mporb-workload-evaluation) | Runs Experiments 1–6 with SpaceGEN Web object sizes and seeded arrivals to measure transfer completion time, goodput and fairness under finite demand. |
 | [LEO path availability](#leo-path-availability) | Measures how often 300 terminal pairs have 1–10 core edge-disjoint paths, and the propagation RTT overhead of those paths. |
 | [LEO web-search workload](#experimentworkload) | Evaluates finite downloads over the moving constellation. Includes the original `legacy` layout and two eastbound layouts with 72 and 76 pairs. |
@@ -708,6 +709,52 @@ The simulator still runs in the existing experiment directory and writes its
 result CSVs there. The diagnostic attempt writes console output to the internal
 drive, so it can continue logging if the external log path fails. Its directory
 is unique per attempt and keeps the previous log available for comparison.
+
+## Mechanism experiments
+
+These experiments show what each OmegaPlus mechanism adds. They use the evaluation
+dumbbell with 100 Mb/s links, a 50 ms base RTT, a 1 BDP buffer, and no outages or
+route changes. Every connection in a run uses the same controller.
+
+| Experiment | Setup | Mechanisms | Variants |
+| --- | --- | --- | --- |
+| M1, join and leave | Two links. Every connection has one subflow on each. S1 starts at 1 s and S2 at 15 s. J1–J4 join at 30 s and leave at 60 s. The run ends at 90 s. | Startup at 1 s, starter grants at 15 s, shared startup at 30 s, reclaim at 60 s | MPOrb, without startup, without reclaim, without starter grants, Delta, OrbCC uncoupled |
+| M2, shift off a shared link | Two links. A uses both from 1 s. B uses link 2 only from 20 s. The run ends at 80 s. Max-min gives 100 Mb/s each. | Delta shuffling | OrbCC uncoupled, Alpha, Delta, MPOrb |
+| M2rtt | M2 with a 20 ms RTT for A and 200 ms for B | Delta shuffling with unequal RTTs | As M2 |
+| M3, shared bottleneck | One link. S has one subflow from 1 s. M joins at 20 s with four subflows on the same link. The run ends at 60 s. | Alpha and starter counting | OrbCC uncoupled, Alpha, MPOrb, without starter counting |
+
+Each ablation switches off one mechanism with an ini setting:
+`omegaJumpStart = 0`, `omegaReclaimGain = 0`, `deltaGrantStarters = false` or
+`pintCountStartingSubflows = false`. The settings go straight after each
+configuration header, because the first matching line wins. Every variant uses
+OmegaPlus's Delta queue settings: a 10% budget above U = 0.90. Starts are delayed
+by up to 0.1 s per trial and match across variants. Leaving connections abort
+at 60 s.
+
+From `simulations/pythonScripts/experimentMechanisms`:
+
+```sh
+python3 runExperimentMechanisms.py --cores 8
+```
+
+This runs 90 simulations: five trials of 18 configurations. Use `--experiments`,
+`--variants` or `--trials` to select fewer, `--step plot` to replot and `--dry-run`
+to list the runs. Inputs and results go under `simulations/experiments/experimentMechanisms/<experiment>/`.
+Plots, `metrics.csv` and `summary.csv` go under `simulations/plots/experimentMechanisms/<experiment>/`.
+
+Lines show a 0.5 s trailing mean of the 100 ms bins. Variant comparisons average
+the trials, and dashed lines show the max-min share.
+
+* M1: `timeline_OmegaPlus` shows the first trial. `events` compares variants
+  around each event, and `cwnd` shows S1's first subflow at its start and after
+  the leave. Metrics give the times to fill the links, for S2 and the joiners to
+  reach 80% of their share and for the stayers to recover. They also give drops
+  in the 2 s after each join and Jain's index.
+* M2 and M2rtt: `b_goodput` shows B against its max-min and per-subflow shares.
+  `a_link2` shows A's traffic on the shared link. Metrics give B's goodput 5 s and
+  30 s after it joins, its time to 90 Mb/s and Jain's index over the last 20 s.
+* M3: `goodput` shows S and M for each variant. Metrics give S's lowest goodput
+  in the 3 s after M joins, S's share and Jain's index over the last 30 s.
 
 ## MPOrb evaluation
 
