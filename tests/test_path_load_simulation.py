@@ -48,8 +48,11 @@ class PairsTest(unittest.TestCase):
 
 class InputsTest(unittest.TestCase):
     def test_default_selection(self):
+        self.assertEqual(sim.DEFAULT_PROTOCOLS, (*sim.MAIN, 'OrbSingle'))
+        self.assertEqual([sim.case_name(*case) for case in sim.cases(('OmegaPlus', 'OrbSingle'), (2, 5))],
+                         ['OmegaPlus_K2', 'OmegaPlus_K5', 'OrbSingle_K1'])
         self.assertEqual([sim.case_name(*case) for case in sim.cases(sim.DEFAULT_PROTOCOLS, sim.DEFAULT_KS)],
-                         ['OrbSingle_K1', 'OrbUncoupled_K2', 'OrbUncoupled_K5', 'OmegaPlus_K2', 'OmegaPlus_K5'])
+                         [*(f'{protocol}_K3' for protocol in sim.MAIN), 'OrbSingle_K1'])
 
     def test_cases_use_their_transport_and_queues(self):
         starts = sim.start_times(18)
@@ -68,8 +71,40 @@ class InputsTest(unittest.TestCase):
         self.assertIn('**.tcp.tcpAlgorithmClass = "MpOrbOmegaPlus"', plus)
         self.assertIn('*.satellite[*].ppp[*].queue.typename = "MpOrbDeltaQueue"', plus)
         self.assertIn('*.satellite[*].ppp[*].queue.pintCountStartingSubflows = true', plus)
+        self.assertIn('*.satellite[*].ppp[*].queue.deltaShuffleThreshold = 0.9', plus)
+        self.assertIn('*.userTerminal[0].app[0].keepBacklogged = true', plus)
+        self.assertNotIn('*.userTerminal[0].app[0].keepBacklogged = true', single)
         # The first matching line wins, so each terminal's app count comes before the wildcard.
         self.assertLess(plus.index('*.userTerminal[35].numApps = 1'), plus.index('*.userTerminal[*].numApps = 0'))
+
+    def test_other_controllers_match_the_evaluation(self):
+        starts = sim.start_times(18)
+        olia = sim.case_lines('OLIA', 2, starts, 600)
+        delta = sim.case_lines('Delta', 2, starts, 600)
+        leocc = sim.case_lines('LeoCCUncoupled', 2, starts, 600)
+        satcp = sim.case_lines('SaTCPUncoupled', 2, starts, 600)
+        self.assertIn('**.tcp.tcpAlgorithmClass = "MpTcpOlia"', olia)
+        self.assertIn('*.satellite[*].ppp[*].queue.typename = "DropTailQueue"', olia)
+        self.assertIn('*.satellite[*].ppp[*].queue.deltaShuffleFraction = 0.05', delta)
+        self.assertIn('*.satellite[*].ppp[*].queue.deltaShuffleThreshold = 0.75', delta)
+        self.assertIn('**.tcp.subflowAlgorithmClass = "LeoccFlavour"', leocc)
+        self.assertIn('*.satellite[*].ppp[*].queue.typename = "LeoccQueue"', leocc)
+        self.assertIn('*.userTerminal[0].numApps = 2', leocc)
+        self.assertIn('*.userTerminal[0].app[1].typename = "LeoccPingApp"', leocc)
+        self.assertIn('*.userTerminal[0].app[1].srcAddr = "userTerminal[0]"', leocc)
+        self.assertIn('**.tcp.typename = "EvaluationSatcp"', satcp)
+        self.assertIn('**.tcp.useLeosatellitesHandoverOracle = true', satcp)
+        self.assertIn('*.satellite[*].ppp[*].queue.typename = "DropTailQueue"', satcp)
+
+    def test_leocc_and_satcp_load_their_libraries(self):
+        leocc = sim.command('LeoCCUncoupled', 'LeoCCUncoupled_K2')
+        satcp = sim.command('SaTCPUncoupled', 'SaTCPUncoupled_K2')
+        plus = sim.command('OmegaPlus', 'OmegaPlus_K2')
+        self.assertTrue(leocc[leocc.index('-n') + 1].endswith('leocc/src'))
+        self.assertIn(str(sim.leo.SAMPLES_DIR / 'leocc/src/leocc'), leocc)
+        self.assertIn(str(sim.leo.SAMPLES_DIR / 'satcp/src/satcp'), satcp)
+        self.assertIn(str(sim.leo.SAMPLES_DIR / 'mporbExperiments/src/mporbExperiments'), satcp)
+        self.assertFalse(any('leocc' in part or 'satcp' in part for part in plus))
 
     def test_only_receiver_goodput_is_recorded(self):
         lines = sim.recording_lines()

@@ -3,9 +3,10 @@
 
 Each of the 18 pairs sends one backlogged connection from its Americas end to its Europe end. Every pair has its own
 two terminals, so each pair has its own access links, as in the model. All links run at 100 Mb/s. The routes come
-from a saved catalog of up to ten edge-disjoint paths per pair, the same limit as the model. The runs compare OrbCC on
-the shortest path, uncoupled OrbCC and MPOrb on the first K paths. Each pair's goodput is compared with the model's
-max-min fair rates for the same cases.
+from a saved catalog of up to ten edge-disjoint paths per pair, the same limit as the model. The runs compare the
+evaluation's controllers on the first K paths with OrbCC single path on the shortest path. Each controller uses the
+evaluation's transport, queues and Delta settings. The summary table also gives the model's max-min fair rates for the
+matching cases.
 """
 
 import argparse
@@ -35,6 +36,7 @@ from saveWorkloadRoutes import leo, runner  # noqa: E402
 from runExperiments import logged, parallel  # noqa: E402
 from workloadTopology import Layout, routing_definitions  # noqa: E402
 
+from evaluation import MAIN, OMEGA_SHUFFLE_THRESHOLD, PROTOCOLS as EVALUATION_PROTOCOLS  # noqa: E402
 from modelPathLoad import DURATION, PATH_COUNTS, REGIONS, americas_europe, jain, plots_root as model_root  # noqa: E402
 from plotStyle import COLOURS, RTT_SIZE, plot_style, save_figure, top_legend  # noqa: E402
 from runExperimentPathAvailability import SIM_DIR, select_pairs  # noqa: E402
@@ -44,11 +46,28 @@ ACCESS_BPS = 100e6
 WARMUP = 10
 START_SEED = 1
 INI = 'pathLoad.ini'
-PROTOCOLS = ('OrbSingle', 'OrbUncoupled', 'OmegaPlus', 'Alpha', 'Delta')
-DEFAULT_PROTOCOLS = PROTOCOLS[:3]
-DEFAULT_KS = (2, 5)
-LABELS = {'OrbSingle': 'Shortest path', 'OrbUncoupled': 'OrbCC uncoupled', 'OmegaPlus': 'MPOrb',
-          'Alpha': 'Alpha', 'Delta': 'Delta'}
+# The evaluation's controllers and OrbCC single path. Alpha and Delta run when --protocols names them.
+DEFAULT_PROTOCOLS = (*MAIN, 'OrbSingle')
+PROTOCOLS = (*DEFAULT_PROTOCOLS, 'Alpha', 'Delta')
+# Higher K spreads the subflows so far that little contention is left to balance.
+DEFAULT_KS = (3,)
+TRANSPORTS = {name: leo.PROTOCOLS[name][:2] if name == 'OrbSingle' else EVALUATION_PROTOCOLS[name][:2]
+              for name in PROTOCOLS}
+LABELS = {name: 'OrbCC single path' if name == 'OrbSingle' else EVALUATION_PROTOCOLS[name][2] for name in PROTOCOLS}
+# Queues as in the evaluation. Other controllers use drop-tail queues.
+QUEUES = {'OmegaPlus': 'MpOrbDeltaQueue', 'Delta': 'MpOrbDeltaQueue', 'Alpha': 'PintQueue', 'OrbUncoupled': 'PintQueue',
+          'OrbSingle': 'PintQueue', 'LeoCCUncoupled': 'LeoccQueue'}
+# Delta shuffling as in the evaluation: budget fraction, utilisation threshold and starter counting.
+DELTA_QUEUES = {'OmegaPlus': (0.10, OMEGA_SHUFFLE_THRESHOLD, True), 'Delta': (0.05, 0.75, False)}
+CONTROLLER_LINES = {
+    'LeoCCUncoupled': ['**.tcp.subflowAlgorithmClass = "LeoccFlavour"', f'**.tcp.initialSsthresh = {4000 * leo.MSS}'],
+    # The evaluation gives SaTCP a handover schedule. Here the constellation's handover oracle predicts each
+    # terminal handover.
+    'SaTCPUncoupled': ['**.tcp.subflowAlgorithmClass = "SatcpFlavour"', '**.tcp.scenario = xml("<script></script>")',
+                       '**.tcp.useLeosatellitesHandoverOracle = true'],
+}
+# Projects whose libraries a controller also needs. EvaluationSatcp is defined in mporbExperiments.
+CONTROLLER_PROJECTS = {'LeoCCUncoupled': ('leocc',), 'SaTCPUncoupled': ('satcp', 'mporbExperiments')}
 # The model case each protocol corresponds to. Ideal balancing is the bound MPOrb aims for.
 MODEL_CASES = {'OrbSingle': 'shortest', 'OrbUncoupled': 'uncoupled_k{k}', 'OmegaPlus': 'balanced_k{k}'}
 
@@ -123,25 +142,39 @@ def recording_lines():
 
 
 def case_lines(protocol, k, starts, duration):
-    tcp, algorithm, _ = leo.PROTOCOLS[protocol]
-    single = protocol == 'OrbSingle'
+    tcp, algorithm = TRANSPORTS[protocol]
+    single, leocc = protocol == 'OrbSingle', protocol == 'LeoCCUncoupled'
     groups = '' if single else ' '.join(map(str, range(len(starts))))
     lines = ['', f'[Config {case_name(protocol, k)}]', 'extends = PathLoad',
              f'**.tcp.typename = "{tcp}"', f'**.tcp.tcpAlgorithmClass = "{algorithm}"',
+             *CONTROLLER_LINES.get(protocol, ()),
              f'**.numberOfSubflows = {k}', f'**.ipv4.ip.kPathTcpPathGroups = "{groups}"',
              '**.ipv4.ip.kPathTcpPathGroup = -1', f'**.ipv4.ip.kPathTcpSubflows = {k}']
-    queue_type = 'MpOrbDeltaQueue' if protocol in leo.SHUFFLE_FRACTIONS else 'PintQueue'
     for host in ('satellite', 'groundStation', 'userTerminal'):
         queue = f'*.{host}[*].ppp[*].queue'
-        lines += [f'{queue}.typename = "{queue_type}"', *leo.delta_queue_lines(queue, protocol)]
+        lines.append(f'{queue}.typename = "{QUEUES.get(protocol, "DropTailQueue")}"')
+        if protocol in DELTA_QUEUES:
+            fraction, threshold, starters = DELTA_QUEUES[protocol]
+            lines += [f'{queue}.deltaShuffleFraction = {fraction:g}', f'{queue}.deltaShuffleInterval = 0s',
+                      f'{queue}.deltaShuffleThreshold = {threshold:g}']
+            if starters:
+                lines.append(f'{queue}.pintCountStartingSubflows = true')
     for index, start in enumerate(starts):
         sender, receiver = 2 * index, 2 * index + 1
-        lines += [f'*.userTerminal[{sender}].numApps = 1', f'*.userTerminal[{receiver}].numApps = 1']
-        lines += leo.app_lines(f'*.userTerminal[{sender}].app[0]', dict(
-            typename='"TcpGoodputSessionApp"' if single else '"MpTcpSessionApp"',
-            localPort=4000, connectPort=1000, connectAddress=f'"userTerminal[{receiver}]"',
-            tOpen=f'{start}s', tSend=f'{start}s', tClose=f'{duration + 1:g}s',
-            sendBytes='1MiB', dataTransferMode='"bytecount"'))
+        lines += [f'*.userTerminal[{sender}].numApps = {2 if leocc else 1}', f'*.userTerminal[{receiver}].numApps = 1']
+        source = dict(typename='"TcpGoodputSessionApp"' if single else '"MpTcpSessionApp"',
+                      localPort=4000, connectPort=1000, connectAddress=f'"userTerminal[{receiver}]"',
+                      tOpen=f'{start}s', tSend=f'{start}s', tClose=f'{duration + 1:g}s',
+                      sendBytes='1MiB', dataTransferMode='"bytecount"')
+        if not single:
+            source.update(abortAtClose='false', keepBacklogged='true')
+        lines += leo.app_lines(f'*.userTerminal[{sender}].app[0]', source)
+        if leocc:
+            # LeoCC reads reconfiguration from a probe of its path. The subflows share the terminal's address, so
+            # one probe on the shortest path serves them all.
+            lines += leo.app_lines(f'*.userTerminal[{sender}].app[1]', dict(
+                typename='"LeoccPingApp"', startTime='0s', srcAddr=f'"userTerminal[{sender}]"',
+                destAddr=f'"userTerminal[{receiver}]"', sendInterval='10ms', packetSize='1B'))
         lines += leo.app_lines(f'*.userTerminal[{receiver}].app[0]', dict(
             typename='"TcpSinkApp"' if single else '"MpTcpSinkApp"', localPort=1000,
             serverThreadModuleType='"tcpgoodputapplications.applications.tcpapp.TcpGoodputSinkAppThread"'))
@@ -171,9 +204,17 @@ def ensure_routes(args, path_layout, definitions):
     return leo.check_routes(path_layout.store, args.duration, definitions=definitions)
 
 
-def command(config):
+def libraries(protocol):
+    extra = [leo.SAMPLES_DIR / project / 'src' / project for project in CONTROLLER_PROJECTS.get(protocol, ())]
+    return [*runner.libraries(dict(protocol='PathLoad')), *extra]
+
+
+def command(protocol, config):
     arguments = runner.command(dict(config=config, protocol='PathLoad'))
     arguments[arguments.index('-f') + 1] = INI
+    for project in CONTROLLER_PROJECTS.get(protocol, ()):
+        arguments[arguments.index('-n') + 1] += f':{leo.SAMPLES_DIR / project / "src"}'
+        arguments += ['-l', str(leo.SAMPLES_DIR / project / 'src' / project)]
     return arguments
 
 
@@ -181,12 +222,12 @@ def output(root, config, suffix):
     return root / 'results' / f'{config}-#0{suffix}'
 
 
-def fingerprint(root, config, route_hash):
+def fingerprint(root, protocol, config, route_hash):
     digest = hashlib.sha256(config.encode())
     digest.update(route_hash.encode())
     for name in (INI, 'topology.ini'):
         digest.update((root / name).read_bytes())
-    for library in runner.libraries(dict(protocol='PathLoad')):
+    for library in libraries(protocol):
         path = next((path for extension in ('.dylib', '.so')
                      if (path := library.parent / f'lib{library.name}{extension}').is_file()), None)
         if path is None:
@@ -196,8 +237,8 @@ def fingerprint(root, config, route_hash):
 
 
 def simulate(job):
-    root, logs, config, route_hash, args = job
-    expected = fingerprint(root, config, route_hash)
+    root, logs, protocol, config, route_hash, args = job
+    expected = fingerprint(root, protocol, config, route_hash)
     marker = output(root, config, '.complete.json')
     if (not args.rerun and marker.is_file() and output(root, config, '.vec').is_file() and
             json.loads(marker.read_text()).get('fingerprint') == expected):
@@ -205,7 +246,7 @@ def simulate(job):
     for suffix in ('.vec', '.vci', '.sca', '.complete.json'):
         output(root, config, suffix).unlink(missing_ok=True)
     log = logs / f'{config}.log'
-    if not logged(command(config), root, log, args.sim_timeout_seconds) or not output(root, config, '.vec').is_file():
+    if not logged(command(protocol, config), root, log, args.sim_timeout_seconds) or not output(root, config, '.vec').is_file():
         raise RuntimeError(f'{config} failed. See {log}')
     marker.write_text(json.dumps(dict(config=config, fingerprint=expected), indent=2) + '\n')
     return config
@@ -310,7 +351,7 @@ def analyse(root, output_dir, duration, pairs, selected):
     write_rows(output_dir / 'simulation_summary.csv', summary)
     for k in sorted({k for protocol, k in selected if protocol != 'OrbSingle'}):
         plot([(protocol, case_k) for protocol, case_k in selected if protocol == 'OrbSingle' or case_k == k],
-             k, simulated, model, output_dir)
+             k, simulated, output_dir)
     print(f'Simulation results at {output_dir}')
     return simulated, summary
 
@@ -324,31 +365,25 @@ def write_rows(path, rows):
 
 def cdf(ax, values, **style):
     values = np.sort(values[~np.isnan(values)])
-    ax.step([0, *values, 1.1], np.r_[0, np.arange(1, values.size + 1) / values.size, 1], where='post', **style)
+    ax.step([0, *values, values.max() * 1.1], np.r_[0, np.arange(1, values.size + 1) / values.size, 1],
+            where='post', **style)
 
 
-def plot(selected, k, simulated, model, output_dir):
-    """CDF over pair-seconds of goodput, solid, with the model's rates for the same cases dashed."""
+def plot(selected, k, simulated, output_dir):
+    """CDF over pair-seconds of each pair's goodput in Mb/s."""
     import matplotlib.pyplot as plt
-    from matplotlib.lines import Line2D
 
+    capacity = ACCESS_BPS / 1e6
     with plot_style():
         fig, ax = plt.subplots(figsize=RTT_SIZE)
-        handles = []
         for protocol, case_k in selected:
-            colour = COLOURS[protocol]
-            cdf(ax, simulated[case_name(protocol, case_k)].ravel(), color=colour, linewidth=.9)
-            handles.append(Line2D([], [], color=colour, linewidth=.9, label=LABELS[protocol]))
-            key = model_case(protocol, case_k)
-            if model is not None and key in model:
-                cdf(ax, model[key].ravel(), color=colour, linewidth=.8, linestyle='--')
-        if model is not None:
-            handles.append(Line2D([], [], color='#808080', linewidth=.8, linestyle='--', label='Model'))
-        ax.set(xlabel=f'Goodput, $K{{=}}{k}$ (fraction of access link)', ylabel='CDF', xlim=(0, 1.03),
-               ylim=(0, 1), xticks=np.linspace(0, 1, 6), yticks=(0, .5, 1))
-        for axis in (ax.xaxis, ax.yaxis):
-            axis.set_major_formatter(plt.FuncFormatter(lambda value, _: f'{value:g}'))
-        top_legend(ax, handles, columns=len(handles))
+            cdf(ax, simulated[case_name(protocol, case_k)].ravel() * capacity, color=COLOURS[protocol],
+                linewidth=.9, label=LABELS[protocol])
+        # Leave room past the access rate so the jump of pairs at their full rate shows.
+        ax.set(xlabel=f'Goodput, $K{{=}}{k}$ (Mb/s)', ylabel='CDF', xlim=(0, 1.03 * capacity), ylim=(0, 1),
+               xticks=np.linspace(0, capacity, 6), yticks=(0, .5, 1))
+        ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda value, _: f'{value:g}'))
+        top_legend(ax)
         save_figure(fig, output_dir / f'simulation_rate_cdf_k{k}', formats=('pdf',))
         plt.close(fig)
 
@@ -358,7 +393,7 @@ def main(argv=None):
     parser.add_argument('--duration', type=int, default=DURATION, help=f'Simulated seconds, default {DURATION}')
     parser.add_argument('--protocols', nargs='+', choices=PROTOCOLS, default=DEFAULT_PROTOCOLS)
     parser.add_argument('--ks', nargs='+', type=int, choices=PATH_COUNTS, default=DEFAULT_KS,
-                        help='Paths per multipath connection, default 2 and 5')
+                        help='Paths per multipath connection, default 3')
     parser.add_argument('--cores', type=int, default=1)
     parser.add_argument('--step', choices=('all', 'routes', 'simulate', 'analyse'), default='all')
     parser.add_argument('--primary-store', type=Path, help='Reuse primary routes covering the duration from this store')
@@ -388,7 +423,8 @@ def main(argv=None):
         route_hash = ensure_routes(args, path_layout, definitions)
     if args.step in ('all', 'simulate'):
         write_inputs(root, path_layout.store, args.duration, len(pairs))
-        jobs = [(root, path_layout.logs, case_name(protocol, k), route_hash, args) for protocol, k in selected]
+        jobs = [(root, path_layout.logs, protocol, case_name(protocol, k), route_hash, args)
+                for protocol, k in selected]
         print(f'Simulating {len(jobs)} runs of {args.duration} s. Logs in {path_layout.logs}', flush=True)
         parallel(simulate, jobs, args.cores)
     if args.step in ('all', 'analyse'):

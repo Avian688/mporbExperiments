@@ -149,35 +149,42 @@ pair has its own two terminals, so pairs from the same city still have their
 own access links, as in the model. Every link runs at 100 Mb/s with
 300-packet PINT queues. Routes come from a saved catalog of up to ten
 edge-disjoint paths per pair, with no practical RTT limit, as in the model.
-The runs are:
+The runs use the evaluation's controllers on the first K paths: MPOrb, OLIA,
+BALIA, and uncoupled OrbCC, LeoCC and SaTCP. OrbCC single path runs on the
+shortest path. Each controller uses the evaluation's transport, queues and
+Delta settings, and every multipath sender stays backlogged. Two controllers
+need a LEO equivalent of their evaluation inputs:
 
-- OrbCC on the shortest path;
-- uncoupled OrbCC on the first K paths;
-- MPOrb on the first K paths.
+- LeoCC's subflows share the terminal's address, so one probe on the shortest
+  path serves them all;
+- SaTCP gets each terminal handover from the constellation's handover oracle,
+  in place of the evaluation's handover schedule.
 
-K defaults to 2 and 5, which gives five simulations. `--ks` picks from 2 to 5,
+K defaults to 3, which gives seven simulations. Higher K spreads the subflows
+so far that little contention is left to balance. `--ks` picks from 2 to 5,
 and `--protocols` can add Alpha or Delta. Receivers record goodput only. The
 measurement window runs from 10 s to the last second.
 
 Figures and tables go under
 `simulations/plots/experimentPathAvailability/simulation-600s`.
-`simulation_rate_cdf_k<K>.pdf` plots each pair's goodput over all
-pair-seconds, as a fraction of its access link. Solid lines are simulated.
-Dashed lines are the model's shortest-path, uncoupled and ideal balancing
-rates for the same seconds. They appear once `modelPathLoad.py` has run for
-the same duration. `simulation_seconds.csv` gives Jain's index, the minimum
-and the total rate in each second. `simulation_pairs.csv` gives every pair's
-rate. `simulation_summary.csv` gives the means for each run and its model case.
+`simulation_rate_cdf_k<K>.pdf` plots the CDF of each pair's goodput in Mb/s
+over all pair-seconds, for the K-path runs and OrbCC single path.
+`simulation_seconds.csv` gives Jain's index, the minimum and the total rate in
+each second. `simulation_pairs.csv` gives every pair's rate. Both tables give
+rates as a fraction of the access link. `simulation_summary.csv` gives the
+means for each run and, once `modelPathLoad.py` has run for the same duration,
+for its model case.
 
 The first step saves routes for the 36 terminals. It reuses primary routes
 from `leosatellites/simulations/leoSaves` when they cover the duration.
 `--primary-store` names another store, such as the Eastbound workload's
 `../../experiments/experimentWorkload/eastbound/results/routes`. Otherwise one
-route-only simulation generates them. Build `orbtcp`, `mptcp` and `mporb`
-first, then run from `simulations/pythonScripts/experimentPathAvailability`:
+route-only simulation generates them. Build `orbtcp`, `mptcp`, `mporb`,
+`leocc`, `satcp` and `mporbExperiments` first, then run from
+`simulations/pythonScripts/experimentPathAvailability`:
 
 ```bash
-python simulatePathLoad.py --cores 5
+python simulatePathLoad.py --cores 7
 ```
 
 `--step routes`, `--step simulate` or `--step analyse` runs one stage.

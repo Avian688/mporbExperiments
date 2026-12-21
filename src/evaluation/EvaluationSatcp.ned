@@ -11,4 +11,5 @@ simple EvaluationSatcp extends MpTcp
         double handoverFreezeDuration @unit(s) = default(1.3s);
         double handoverReportLeadTime @unit(s) = default(0.5s);
         bool useLeosatellitesHandoverOracle = default(false);
+        string leosatellitesHandoverOracleModule = default("^.^.handoverOracle"); // Used by the LEO link sharing simulation
 }
