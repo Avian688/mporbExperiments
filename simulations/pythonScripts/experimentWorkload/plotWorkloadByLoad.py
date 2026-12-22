@@ -13,6 +13,7 @@ from plotExperimentWorkload import (
     PLOT_PROTOCOLS, SHORT_MAX, SUBFLOW_COUNTS, get_layout, read_cases,
     save, saved_seeds, scenario_folder,
 )
+from runExperimentWorkload import DEFAULT_PROFILE, PROFILES, plots_root, results_root
 from plotStyle import COLOURS, MARKERS, RTT_SIZE, panel_figure, plot_style, top_legend
 
 
@@ -108,7 +109,8 @@ def draw_ranks(plt, path, data, load, seed):
 
 
 def collect(layout, args):
-    parent = (layout.results / scenario_folder(args.sim_time, 1)).parent
+    root = results_root(layout, args.profile)
+    parent = (root / scenario_folder(args.sim_time, 1)).parent
     loads = args.loads
     if loads is None:
         loads = []
@@ -123,18 +125,19 @@ def collect(layout, args):
                 loads.append(load)
     by_duration = defaultdict(dict)
     for load in sorted(set(loads)):
-        folder = layout.results / scenario_folder(args.sim_time, load)
+        folder = root / scenario_folder(args.sim_time, load)
         if args.diagnostic:
             folder /= 'diagnostics'
             if args.diagnostic == 'window-updates':
                 folder /= 'window_updates'
-        saved = saved_seeds(folder, diagnostic=bool(args.diagnostic))
+        saved = saved_seeds(folder, diagnostic=bool(args.diagnostic), profile=args.profile)
         if not saved and args.loads is not None:
             print(f'No saved cases at {load:g} Mb/s in {folder}')
         for seed in saved:
             if args.workload_seed is not None and seed != args.workload_seed:
                 continue
-            cases, metadata = read_cases(folder, seed, layout.name, diagnostic=bool(args.diagnostic))
+            cases, metadata = read_cases(folder, seed, layout.name, diagnostic=bool(args.diagnostic),
+                                         profile=args.profile)
             if metadata['offered_mbps'] is not None and metadata['offered_mbps'] != load:
                 raise ValueError(f'Offered load in results does not match {folder}')
             duration = metadata['duration_s'] or args.sim_time
@@ -146,6 +149,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--layout', choices=LAYOUT_NAMES, default=DEFAULT_LAYOUT)
     parser.add_argument('--sim-time', type=float, default=DURATION, help='Source scenario duration (default: 600 s)')
+    parser.add_argument('--profile', choices=PROFILES, default=DEFAULT_PROFILE,
+                        help='Download sizes of the runs to plot (default: %(default)s)')
     parser.add_argument('--loads', type=float, nargs='+', help='Offered loads in Mb/s (default: all saved loads)')
     parser.add_argument('--ks', type=int, choices=SUBFLOW_COUNTS, nargs='+', default=SUBFLOW_COUNTS)
     parser.add_argument('--protocols', choices=PLOT_PROTOCOLS, nargs='+', default=PLOT_PROTOCOLS)
@@ -165,7 +170,7 @@ def main():
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
 
-    output = layout.plots / 'workload_by_load' / (args.diagnostic or 'full')
+    output = plots_root(layout, args.profile) / 'workload_by_load' / (args.diagnostic or 'full')
     for duration, results in sorted(by_duration.items()):
         for k in sorted(set(args.ks)):
             data = {}

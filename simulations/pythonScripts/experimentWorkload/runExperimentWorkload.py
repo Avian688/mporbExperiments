@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the web-search workload on saved LEO routes."""
+"""Run the SpaceGEN Web workload, or the earlier web-search workload, on saved LEO routes."""
 
 import argparse
 from bisect import bisect_right
@@ -25,7 +25,7 @@ import time
 import saveWorkloadRoutes as routes
 from saveWorkloadRoutes import leo, runner
 from runExperiments import STOP, terminate
-from webSearchWorkload import DEFAULT_WORKLOAD_SEED, MEAN_FLOW_BYTES, assign_pairs, generate_flows
+from workloadFlows import DEFAULT_PROFILE, DEFAULT_WORKLOAD_SEED, PROFILES, assign_pairs, generate_flows, size_profile
 from workloadTopology import (
     DEFAULT_LAYOUT, DEFAULT_OFFERED_MBPS, DURATION, LAYOUT_NAMES, PAIRS, PATH_COUNT, get_layout, routing_definitions,
 )
@@ -60,9 +60,17 @@ MATCHED_DIAGNOSTIC_CUTS = (115, HOTSPOT_START, HOTSPOT_END)
 ACTIVE_PORT = 33000
 PASSIVE_PORT = 1000
 PORT_STRIDE = PATH_COUNT + 1  # One meta port followed by the subflow ports.
+# SpaceGEN Web's smaller downloads give about six times as many as web search, more than one port slot per
+# download allows. Its runs reuse each slot once both ends have closed and the delay has passed. The delay
+# covers TIME_WAIT (2 * TCP_MSL) and subflows that close after the connection. Web search keeps one slot per
+# download, so its earlier results and diagnostics still reproduce.
+PORT_SLOTS = (ACTIVE_PORT - PASSIVE_PORT) // PORT_STRIDE
+TCP_MSL = 5
+PORT_REUSE_DELAY = 60
+CASE_PREFIXES = {'spacegen-web': 'SpaceGenWeb', 'web-search': 'WebSearch'}
+PROFILE_LABELS = {'spacegen-web': 'SpaceGEN Web', 'web-search': 'Web search'}
 LIBRARY = leo.PROJECT_DIR / 'src/mporbExperiments'
-CDF_SOURCE = 'https://github.com/ht-gong/UCMP/blob/master/traffic/websearch.csv'
-INI = 'web-search.ini'
+INI = 'workload.ini'
 MEMORY_RESERVE = 10_000_000_000
 MEMORY_CHECK_SECONDS = 30
 MEMORY_WORKER_STEP = 5
@@ -136,8 +144,25 @@ def diagnostic_flow_ids(flows, start, end, cuts=None):
     return sorted(selected)
 
 
-def case_name(protocol, k, workload_seed):
-    return f'WebSearch_{protocol}_K{k}_Seed{workload_seed}'
+def case_name(protocol, k, workload_seed, profile=DEFAULT_PROFILE):
+    return f'{CASE_PREFIXES[profile]}_{protocol}_K{k}_Seed{workload_seed}'
+
+
+def reuses_ports(profile):
+    return profile != 'web-search'
+
+
+# Web-search results and logs keep their earlier folders.
+def results_root(layout, profile):
+    return layout.results.with_name(profile)
+
+
+def logs_root(layout, profile):
+    return layout.logs / profile
+
+
+def plots_root(layout, profile):
+    return layout.plots if profile == 'web-search' else layout.plots / profile
 
 
 def scenario_folder(duration, offered_mbps):
@@ -150,7 +175,7 @@ def case_scenario_folder(workload):
 
 def verify_diagnostic_schedule(results, cases, workload_seed, schedule_hash):
     for protocol, k in cases:
-        original = results / f'{case_name(protocol, k, workload_seed)}.json'
+        original = results / f'{case_name(protocol, k, workload_seed, "web-search")}.json'
         if original.is_file():
             baseline = json.loads(original.read_text(encoding='utf-8'))
             expected = baseline.get('case', {}).get('workload', {}).get('schedule_sha256')
@@ -158,12 +183,12 @@ def verify_diagnostic_schedule(results, cases, workload_seed, schedule_hash):
                 raise ValueError(f'Diagnostic workload schedule differs from {original}')
 
 
-def shared_config(store, duration, max_offset, layout):
+def shared_config(store, duration, max_offset, layout, profile=DEFAULT_PROFILE):
     terminals = '*.userTerminal[*]'
     ip = f'{terminals}.ipv4.ip'
     ranks = ' '.join(str(max(1, offset % PORT_STRIDE)) for offset in range(1, max_offset + 1))
     lines = [
-        'include topology.ini', '', '[Config WebSearch]',
+        'include topology.ini', '', '[Config Workload]',
         'network = mporbexperiments.workload.WorkloadLeoNetwork',
         f'sim-time-limit = {duration:.12g}s', 'seed-set = 1',
         'cmdenv-status-frequency = 60s', 'record-eventlog = false',
@@ -178,6 +203,9 @@ def shared_config(store, duration, max_offset, layout):
         f'{terminals}.app[0].activePortBase = {ACTIVE_PORT}',
         f'{terminals}.app[0].passivePortBase = {PASSIVE_PORT}',
         f'{terminals}.app[0].portStride = {PORT_STRIDE}',
+        *((f'{terminals}.app[0].reusePorts = true', f'{terminals}.app[0].portSlots = {PORT_SLOTS}',
+           f'{terminals}.app[0].portReuseDelay = {PORT_REUSE_DELAY}s', f'{terminals}.tcp.msl = {TCP_MSL}s')
+          if reuses_ports(profile) else ()),
         f'{ip}.kPathTcpClientPort = {ACTIVE_PORT}',
         f'{ip}.kPathTcpServerPort = {PASSIVE_PORT}',
         f'{ip}.kPathTcpSubflows = {max_offset}',
@@ -193,11 +221,11 @@ def shared_config(store, duration, max_offset, layout):
     return lines
 
 
-def case_config(protocol, k, workload_seed):
+def case_config(protocol, k, workload_seed, profile=DEFAULT_PROFILE):
     tcp, algorithm, _ = (PROTOCOLS[protocol] if protocol in PROTOCOLS
                          else DIAGNOSTIC_ONLY_PROTOCOLS[protocol])
-    config = case_name(protocol, k, workload_seed)
-    lines = ['', f'[Config {config}]', 'extends = WebSearch',
+    config = case_name(protocol, k, workload_seed, profile)
+    lines = ['', f'[Config {config}]', 'extends = Workload',
              f'*.workloadMetrics.outputFile = "{config}.json"',
              f'*.userTerminal[*].tcp.typename = "{tcp}"',
              f'*.userTerminal[*].tcp.tcpAlgorithmClass = "{algorithm}"']
@@ -220,13 +248,13 @@ def case_config(protocol, k, workload_seed):
 
 def write_config(root, store, duration, max_offset, cases, workload_seed, layout, *,
                  diagnostic_ids, diagnostic_end, hotspot_pairs=(), detailed_sender=False,
-                 trace_window_updates=False):
+                 trace_window_updates=False, profile=DEFAULT_PROFILE):
     (root / 'topology.ini').write_bytes((store / 'topology.ini').read_bytes())
-    lines = shared_config(store, duration, max_offset, layout)
+    lines = shared_config(store, duration, max_offset, layout, profile)
     for protocol, k in cases:
-        lines.extend(case_config(protocol, k, workload_seed))
+        lines.extend(case_config(protocol, k, workload_seed, profile))
         if diagnostic_ids:
-            config = case_name(protocol, k, workload_seed)
+            config = case_name(protocol, k, workload_seed, profile)
             ids = ' '.join(map(str, diagnostic_ids))
             lines.extend((f'sim-time-limit = {diagnostic_end}s',
                           f'*.workloadMetrics.diagnosticDir = "{config}.diagnostics"',
@@ -245,7 +273,7 @@ def write_config(root, store, duration, max_offset, cases, workload_seed, layout
 
 
 def command(config):
-    args = runner.command(dict(config=config, protocol='WebSearch'))
+    args = runner.command(dict(config=config, protocol='Workload'))
     args[args.index('-f') + 1] = INI
     args[args.index('-n') + 1] += ':' + str(LIBRARY.parent)
     return [*args, '-l', str(LIBRARY)]
@@ -310,7 +338,7 @@ def available_memory():
 
 def start_case(job, layout, *, diagnostic=False):
     root, config, _, _, workload, timeout = job
-    log_dir = layout.logs / 'web-search' / case_scenario_folder(workload)
+    log_dir = logs_root(layout, workload['profile']) / case_scenario_folder(workload)
     if diagnostic:
         log_dir /= 'diagnostics'
         if 'window_update_flow_ids' in workload:
@@ -353,7 +381,7 @@ def finish_case(case, layout, *, diagnostic=False):
         raise ValueError(f'{config} did not use the diagnostic time limit; inspect {log}')
     result['case'] = {'controller': protocol, 'requested_subflows': k, 'workload': workload}
     staged.write_text(json.dumps(result, separators=(',', ':'), allow_nan=False) + '\n', encoding='utf-8')
-    results = layout.results / case_scenario_folder(workload)
+    results = results_root(layout, workload['profile']) / case_scenario_folder(workload)
     if diagnostic:
         diagnostics = root / f'{config}.diagnostics'
         if 'hotspot' in workload:
@@ -487,6 +515,8 @@ def main(argv=None):
     parser.add_argument('--route-store', type=Path, help='Override the selected layout’s saved route store')
     parser.add_argument('--offered-mbps', type=float,
                         help='Expected offered payload in Mbps (default: 520 for eastbound76, otherwise 640)')
+    parser.add_argument('--profile', choices=PROFILES, default=DEFAULT_PROFILE,
+                        help='Download sizes: SpaceGEN Web, or the earlier web search (default: %(default)s)')
     parser.add_argument('--workload-seed', nargs='+', type=int,
                         help='One or more workload seeds, each shared across controllers and K (default: 1–5)')
     parser.add_argument('--protocols', nargs='+', choices=(*PROTOCOLS, *DIAGNOSTIC_ONLY_PROTOCOLS),
@@ -514,6 +544,8 @@ def main(argv=None):
     protocols = args.protocols or (DIAGNOSTIC_PROTOCOLS if args.diagnostic else PROTOCOLS)
     if any(seed < 0 for seed in seeds):
         parser.error('--workload-seed values must be nonnegative')
+    if args.diagnostic and args.profile != 'web-search':
+        parser.error('--diagnostic replays the web-search workload; add --profile web-search')
     diagnostic_start, diagnostic_end = DIAGNOSTIC_START, DIAGNOSTIC_END
     diagnostic_ks = DIAGNOSTIC_KS
     diagnostic_cuts = None
@@ -546,8 +578,10 @@ def main(argv=None):
     cases = list(dict.fromkeys((protocol, k) for protocol in protocols
                               for k in ([1] if protocol == 'OrbSingle' else subflow_counts)))
     scenario = scenario_folder(args.sim_time, args.offered_mbps)
-    staging_parent = layout.results / scenario / 'diagnostics' if args.diagnostic else layout.results
-    print(f'Web search ({layout.name}): {len(cases) * len(seeds)} runs '
+    results = results_root(layout, args.profile)
+    staging_parent = results / scenario / 'diagnostics' if args.diagnostic else results
+    sizes = size_profile(args.profile)
+    print(f'{PROFILE_LABELS[args.profile]} ({layout.name}): {len(cases) * len(seeds)} runs '
           f'({len(cases)} configurations × {len(seeds)} workload seeds)', flush=True)
     if args.dry_run:
         print(f'Saved routes: {store}')
@@ -555,10 +589,10 @@ def main(argv=None):
             folder = Path('diagnostics')
             if args.trace_window_updates:
                 folder /= WINDOW_TRACE_FOLDER
-            print(f'Diagnostic results: {layout.results / scenario / folder}')
-            print(f'Diagnostic logs: {layout.logs / "web-search" / scenario / folder}')
+            print(f'Diagnostic results: {results / scenario / folder}')
+            print(f'Diagnostic logs: {logs_root(layout, args.profile) / scenario / folder}')
         else:
-            print(f'Aggregate results: {layout.results / scenario}')
+            print(f'Aggregate results: {results / scenario}')
     else:
         routes.check_workload_routes(store, args.sim_time, routing_definitions(layout))
         if not any(LIBRARY.with_name(f'lib{LIBRARY.name}{suffix}').is_file() for suffix in ('.so', '.dylib')):
@@ -569,12 +603,16 @@ def main(argv=None):
     with ExitStack() as batches:
         jobs = []
         for seed in seeds:
-            flows = generate_flows(start, end, args.offered_mbps, seed)
+            flows = generate_flows(start, end, args.offered_mbps, seed, args.profile)
             if not flows:
                 raise ValueError(f'Workload seed {seed} has no arrivals. Increase the load or duration.')
             if layout.pairs != PAIRS:
                 flows = assign_pairs(flows, layout.pairs, seed)
-            slots, max_offset = port_slots(flows, len(layout.terminals))
+            if reuses_ports(args.profile):
+                # The receiving endpoint picks each slot when the download starts.
+                slots, max_offset = [-1] * len(flows), PORT_SLOTS * PORT_STRIDE - 1
+            else:
+                slots, max_offset = port_slots(flows, len(layout.terminals))
             payload_bytes = sum(flow.bytes for flow in flows)
             print(f'Seed {seed}: {len(flows):,} downloads over {start:g}–{end:g}s; '
                   f'{args.offered_mbps:g} Mbps offered ({payload_bytes * 8 / (end-start) / 1e6:.1f} Mbps drawn)',
@@ -611,15 +649,15 @@ def main(argv=None):
                     print(f'Window trace flow IDs: {", ".join(map(str, window_trace_ids))}', flush=True)
             if args.dry_run:
                 for protocol, k in cases:
-                    print(case_name(protocol, k, seed))
+                    print(case_name(protocol, k, seed, args.profile))
                 continue
 
             root = Path(batches.enter_context(tempfile.TemporaryDirectory(
-                prefix=f'.web-search-seed{seed}-', dir=staging_parent)))
+                prefix=f'.{args.profile}-seed{seed}-', dir=staging_parent)))
             schedule = root / 'arrivals.csv'
             write_schedule(schedule, scheduled_flows, scheduled_slots)
             schedule_hash = hashlib.sha256(schedule.read_bytes()).hexdigest()
-            workload = dict(profile='web-search', layout=layout.name, cdf_source=CDF_SOURCE, cdf_mean_bytes=MEAN_FLOW_BYTES,
+            workload = dict(profile=args.profile, layout=layout.name, cdf_source=sizes.source, cdf_mean_bytes=sizes.mean_bytes,
                             terminals=[name for name, _, _ in layout.terminals],
                             offered_mbps=args.offered_mbps, seed=seed, arrival_start_s=start,
                             arrival_end_s=arrival_end, duration_s=duration, scheduled_flows=len(scheduled_flows),
@@ -628,7 +666,7 @@ def main(argv=None):
                 archive = root / 'original_arrivals.csv'
                 write_schedule(archive, flows, slots)
                 baseline_hash = hashlib.sha256(archive.read_bytes()).hexdigest()
-                verify_diagnostic_schedule(layout.results / scenario, cases, seed, baseline_hash)
+                verify_diagnostic_schedule(results / scenario, cases, seed, baseline_hash)
                 prefix = root / 'diagnostic_arrivals.csv'
                 shutil.copyfile(schedule, prefix)
                 cohort = root / 'selected_flows.csv'
@@ -666,8 +704,8 @@ def main(argv=None):
             write_config(root, store, args.sim_time, max_offset, cases, seed, layout,
                          diagnostic_ids=window_trace_ids or diagnostic_ids, diagnostic_end=diagnostic_end,
                          hotspot_pairs=hotspot_pairs, detailed_sender=detailed_sender,
-                         trace_window_updates=args.trace_window_updates)
-            jobs.extend((root, case_name(protocol, k, seed), protocol, k, workload, args.sim_timeout_seconds)
+                         trace_window_updates=args.trace_window_updates, profile=args.profile)
+            jobs.extend((root, case_name(protocol, k, seed, args.profile), protocol, k, workload, args.sim_timeout_seconds)
                         for protocol, k in cases)
         if jobs:
             run_cases(jobs, args.cores, layout, diagnostic=args.diagnostic)
@@ -683,6 +721,6 @@ if __name__ == '__main__':
     try:
         main()
     except KeyboardInterrupt:
-        raise SystemExit('Cancelled web-search simulations')
+        raise SystemExit('Cancelled workload simulations')
     except (OSError, RuntimeError, ValueError) as error:
         raise SystemExit(str(error))

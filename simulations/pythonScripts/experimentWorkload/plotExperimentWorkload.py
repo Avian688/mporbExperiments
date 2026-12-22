@@ -7,8 +7,8 @@ import math
 from pathlib import Path
 
 from runExperimentWorkload import (
-    DURATION, DEFAULT_WORKLOAD_SEED, DIAGNOSTIC_ONLY_PROTOCOLS, PROTOCOLS,
-    SUBFLOW_COUNTS, case_name, scenario_folder,
+    CASE_PREFIXES, DURATION, DEFAULT_PROFILE, DEFAULT_WORKLOAD_SEED, DIAGNOSTIC_ONLY_PROTOCOLS, PROFILES, PROTOCOLS,
+    SUBFLOW_COUNTS, case_name, plots_root, results_root, scenario_folder,
 )
 from plotStyle import COLOURS, MARKERS, RTT_SIZE, errorbar, panel_figure, plot_style, save_figure, top_legend
 from workloadTopology import DEFAULT_LAYOUT, LAYOUT_NAMES, get_layout
@@ -27,12 +27,12 @@ DIAGNOSTIC_CASES = CASES + tuple((controller, k) for controller in DIAGNOSTIC_ON
                                  for k in SUBFLOW_COUNTS)
 
 
-def read_cases(folder, seed, layout, *, diagnostic=False):
+def read_cases(folder, seed, layout, *, diagnostic=False, profile=DEFAULT_PROFILE):
     results = {}
     schedule_hashes = set()
     scenario_values = {'offered_mbps': set(), 'duration_s': set()}
     for controller, k in DIAGNOSTIC_CASES if diagnostic else CASES:
-        name = case_name(controller, k, seed)
+        name = case_name(controller, k, seed, profile)
         path = (folder / name if diagnostic else folder) / f'{name}.json'
         if not path.is_file():
             continue
@@ -47,6 +47,8 @@ def read_cases(folder, seed, layout, *, diagnostic=False):
         saved_layout = workload.get('layout', 'legacy')
         if saved_layout != layout:
             raise ValueError(f'Workload layout {saved_layout!r} in {path} does not match {layout!r}')
+        if workload.get('profile', 'web-search') != profile:
+            raise ValueError(f'Workload profile {workload.get("profile")!r} in {path} does not match {profile!r}')
         if schedule_hash := workload.get('schedule_sha256'):
             schedule_hashes.add(schedule_hash)
         for key, values in scenario_values.items():
@@ -62,8 +64,8 @@ def read_cases(folder, seed, layout, *, diagnostic=False):
     return results, {key: next(iter(values), None) for key, values in scenario_values.items()}
 
 
-def read_results(folder, seed, layout):
-    results, metadata = read_cases(folder, seed, layout)
+def read_results(folder, seed, layout, profile=DEFAULT_PROFILE):
+    results, metadata = read_cases(folder, seed, layout, profile=profile)
     if len(results) < len(CASES):
         print(f'Seed {seed}: missing {len(CASES) - len(results)} of {len(CASES)} cases.')
     return {case: data['size_classes'] for case, (data, _) in results.items()}, metadata
@@ -128,11 +130,11 @@ def run_metrics(results, seed):
     }
 
 
-def saved_seeds(folder, *, diagnostic=False):
+def saved_seeds(folder, *, diagnostic=False, profile=DEFAULT_PROFILE):
     cases = DIAGNOSTIC_CASES if diagnostic else CASES
-    prefixes = {case_name(controller, k, 0).removesuffix('_Seed0') for controller, k in cases}
+    prefixes = {case_name(controller, k, 0, profile).removesuffix('_Seed0') for controller, k in cases}
     seeds = set()
-    pattern = 'WebSearch_*_Seed*' if diagnostic else 'WebSearch_*_Seed*.json'
+    pattern = f'{CASE_PREFIXES[profile]}_*_Seed*' + ('' if diagnostic else '.json')
     for path in folder.glob(pattern):
         prefix, _, seed = path.stem.rpartition('_Seed')
         if prefix in prefixes and seed.isascii() and seed.isdecimal() and (
@@ -282,6 +284,8 @@ def main():
     parser.add_argument('--sim-time', type=float, default=DURATION)
     parser.add_argument('--offered-mbps', type=float,
                         help='Expected offered payload in Mbps (default: 520 for eastbound76, otherwise 640)')
+    parser.add_argument('--profile', choices=PROFILES, default=DEFAULT_PROFILE,
+                        help='Download sizes of the runs to plot (default: %(default)s)')
     parser.add_argument('--workload-seed', type=int,
                         help='Seed for the individual plots (default: seed 1 if available)')
     parser.add_argument('--average-seeds', type=int, nargs='+',
@@ -293,8 +297,8 @@ def main():
     layout = get_layout(args.layout)
     offered_mbps = layout.default_offered_mbps if args.offered_mbps is None else args.offered_mbps
     scenario = scenario_folder(args.sim_time, offered_mbps)
-    folder = args.results_dir or layout.results / scenario
-    available = saved_seeds(folder)
+    folder = args.results_dir or results_root(layout, args.profile) / scenario
+    available = saved_seeds(folder, profile=args.profile)
     seeds = sorted(set(args.average_seeds)) if args.average_seeds is not None else available
     if args.average_seeds is not None and (len(seeds) < 2 or seeds[0] < 0):
         parser.error('--average-seeds requires at least two distinct nonnegative seed IDs')
@@ -303,14 +307,15 @@ def main():
         individual_seed = DEFAULT_WORKLOAD_SEED
         if available and individual_seed not in available:
             individual_seed = available[0]
-    individual_results, individual_scenario = read_results(folder, individual_seed, layout.name)
+    individual_results, individual_scenario = read_results(folder, individual_seed, layout.name, args.profile)
     individual_metrics = run_metrics(individual_results, individual_seed)
 
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
 
-    output = args.output_dir or layout.plots / scenario / f'seed{individual_seed}'
+    plots = plots_root(layout, args.profile) / scenario
+    output = args.output_dir or plots / f'seed{individual_seed}'
     draw_workload_comparisons(plt, output, individual_metrics)
 
     if len(seeds) < 2:
@@ -322,7 +327,7 @@ def main():
         if seed == individual_seed:
             metrics, seed_scenario = individual_metrics, individual_scenario
         else:
-            results, seed_scenario = read_results(folder, seed, layout.name)
+            results, seed_scenario = read_results(folder, seed, layout.name, args.profile)
             metrics = run_metrics(results, seed)
         by_seed.append(metrics)
         for key, value in seed_scenario.items():
@@ -332,7 +337,7 @@ def main():
         raise ValueError('Averaged plots require the same offered load and duration across seeds')
 
     averages, spreads = average_metrics(by_seed)
-    mean_output = args.output_dir / 'averaged' if args.output_dir else layout.plots / scenario / 'averaged'
+    mean_output = args.output_dir / 'averaged' if args.output_dir else plots / 'averaged'
     draw_workload_comparisons(plt, mean_output, averages, spreads)
 
 

@@ -8,7 +8,7 @@
 | [Mechanism experiments](#mechanism-experiments) | Short runs that switch off one OmegaPlus mechanism at a time: startup (M0), startup and reclaim (M1), Delta (M2 and M2rtt), and Alpha and starter counting (M3). |
 | [Finite-download evaluation](#mporb-workload-evaluation) | Runs Experiments 1–6 with SpaceGEN Web object sizes and seeded arrivals to measure transfer completion time, goodput and fairness under finite demand. |
 | [LEO path availability](#leo-path-availability) | Measures how often 300 terminal pairs have 1–10 core edge-disjoint paths, and the propagation RTT overhead of those paths. Models and simulates how 18 Americas–Europe pairs share links. |
-| [LEO web-search workload](#experimentworkload) | Evaluates finite downloads over the moving constellation. Includes the original `legacy` layout and two eastbound layouts with 72 and 76 pairs. |
+| [LEO workload](#experimentworkload) | Evaluates finite downloads with SpaceGEN Web sizes over the moving constellation. Includes the original `legacy` layout and two eastbound layouts with 72 and 76 pairs. |
 | [ExperimentLeo](simulations/experiments/experimentLeo/README.md) | Five persistent US–UK downloads on the constellation for 300 s. Compares controllers and subflow counts using saved routes. |
 | [ExperimentLeoLoadBalance](simulations/experiments/experimentLeoLoadBalance/README.md) | Replays 70 s of the same five-pair scenario to measure goodput and connection fairness during changing contention. |
 | [ExperimentLeoLoadBalanceBackground](simulations/experiments/experimentLeoLoadBalanceBackground/README.md) | Two New York–London connections share core paths. Five single-subflow background connections load A's private path at 20–40 s and B's at 60–80 s. |
@@ -1256,10 +1256,20 @@ The complete 1,250-run matrix has not been executed.
 
 ## ExperimentWorkload
 
-The 640 Mb/s web-search experiment defaults to the `eastbound` layout. Eight
-US East Coast servers send downloads to 24 UK and Western European clients
-over the same 72 slot pairs used by the `legacy` layout. For a given workload
-seed, both layouts use the same arrivals, download sizes, and pair slots.
+The 640 Mb/s workload defaults to the `eastbound` layout. Eight US East Coast
+servers send downloads to 24 UK and Western European clients over the same 72
+slot pairs used by the `legacy` layout. For a given workload seed, both
+layouts use the same arrivals, download sizes, and pair slots.
+
+As in the evaluation workload, arrivals are Poisson and each download goes
+to one of the layout's endpoint pairs, chosen uniformly. Download sizes come
+from SpaceGEN Web, the evaluation workload's table (mean 304 kB). That gives about 126,000 downloads per 600 s run. Each download takes
+a block of ports, so endpoints reuse a block once both ends have closed and
+60 s have passed. These runs set the TCP MSL to 5 s, so TIME_WAIT ends well
+within that delay. Add `--profile web-search` to any of the three scripts for
+the earlier UCMP web-search sizes (mean 1.88 MB). Those runs keep one port
+block per download and their earlier result folders, and the diagnostics
+below use them.
 
 From `simulations/pythonScripts/experimentWorkload`:
 
@@ -1277,8 +1287,10 @@ were built to study.
 The route saver generates one 600 s EdgeDisjoint catalog with up to five
 core path ranks per pair per snapshot. Each K uses the first K ranks, and
 single-path OrbCC uses rank 1. Eastbound routes and aggregate JSONs live under
-`simulations/experiments/experimentWorkload/eastbound/results/`. Plots go under
-`simulations/plots/experimentWorkload/eastbound/`. Pass `--layout legacy` to
+`simulations/experiments/experimentWorkload/eastbound/results/`, with SpaceGEN
+results in `spacegen-web/` and web-search results in `web-search/`. Plots go
+under `simulations/plots/experimentWorkload/eastbound/spacegen-web/`, and
+web-search plots directly under `eastbound/`. Pass `--layout legacy` to
 any of the three scripts to use the original layout and its existing paths.
 
 `plotExperimentWorkload.py` uses the saved goodput percentiles for
@@ -1301,14 +1313,14 @@ aggregates show only the ranks available from their saved percentiles, and
 diagnostic outcome CSVs can provide exact ranks.
 
 For the 180 s pilot, use
-`python3 plotWorkloadByLoad.py --layout eastbound76 --diagnostic --ks 5`.
+`python3 plotWorkloadByLoad.py --layout eastbound76 --profile web-search --diagnostic --ks 5`.
 Add `--protocols Omega OrbUncoupled` for a head-to-head figure.
 Figures go under `simulations/plots/experimentWorkload/<layout>/workload_by_load/`.
 
 For a matched TCP diagnostic, run this from the same script folder:
 
 ```bash
-python3 runExperimentWorkload.py --diagnostic --cores 4
+python3 runExperimentWorkload.py --profile web-search --diagnostic --cores 4
 ```
 
 This uses the saved Eastbound routes and the original 640 Mb/s seed-1 arrivals
@@ -1329,8 +1341,8 @@ using the existing Eastbound primary core saves, then run the four matched cases
 
 ```bash
 python3 saveWorkloadRoutes.py --layout eastbound76 --primary-store ../../experiments/experimentWorkload/eastbound/results/routes && \
-python3 runExperimentWorkload.py --layout eastbound --offered-mbps 520 --diagnostic --cores 2 && \
-python3 runExperimentWorkload.py --layout eastbound76 --offered-mbps 520 --diagnostic --cores 2
+python3 runExperimentWorkload.py --layout eastbound --offered-mbps 520 --profile web-search --diagnostic --cores 2 && \
+python3 runExperimentWorkload.py --layout eastbound76 --offered-mbps 520 --profile web-search --diagnostic --cores 2
 ```
 
 Both layouts run Omega and OrbCC uncoupled at K=5 using seed 1. The runner draws
@@ -1351,7 +1363,7 @@ To add Alpha and Delta to the 76-pair diagnostic, run the following from the
 same script folder after rebuilding the release library.
 
 ```bash
-python3 runExperimentWorkload.py --layout eastbound76 --offered-mbps 520 --diagnostic --ks 5 --workload-seed 1 --protocols Alpha Delta --cores 2
+python3 runExperimentWorkload.py --layout eastbound76 --offered-mbps 520 --profile web-search --diagnostic --ks 5 --workload-seed 1 --protocols Alpha Delta --cores 2
 ```
 
 The runner checks the arrival schedule and sampled downloads against any existing
@@ -1368,7 +1380,7 @@ For a committed-window comparison, rebuild `orbtcp`, `mporb`, and
 `mporbExperiments` in release mode and run from the same script folder.
 
 ```bash
-python3 runExperimentWorkload.py --layout eastbound76 --offered-mbps 520 --diagnostic --trace-window-updates --ks 5 --workload-seed 1 --protocols Alpha Delta Omega --cores 3
+python3 runExperimentWorkload.py --layout eastbound76 --offered-mbps 520 --profile web-search --diagnostic --trace-window-updates --ks 5 --workload-seed 1 --protocols Alpha Delta Omega --cores 3
 ```
 
 This selects the two largest downloads over 10 MB from the existing TCP

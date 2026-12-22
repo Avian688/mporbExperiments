@@ -165,6 +165,8 @@ void WorkloadMetrics::registerFlow(int id, int64_t expectedBytes, simtime_t arri
             continue;
         if (hotspotRanks >= portStride)
             throw cRuntimeError("Hotspot ranks exceed the subflow ports for workload flow %d", id);
+        if (passivePort < 0)
+            throw cRuntimeError("Hotspot metrics need scheduled port slots, but workload flow %d reuses ports", id);
         entry->second.hotspotPair = static_cast<int>(index);
         auto& ports = hotspotPorts.at(pair.receiverTcp);
         // Register earlier arrivals as they can still be receiving payload during the hotspot.

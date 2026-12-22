@@ -56,6 +56,18 @@ void WorkloadEndpoint::initialize(int stage)
     if (activePortBase < 1 || activePortBase > 65535 || passivePortBase < 1 || passivePortBase > 65535 ||
             (senderModule == receiverModule && activePortBase == passivePortBase) || portStride < 1)
         throw cRuntimeError("Invalid workload port blocks");
+    // The evaluation's endpoint type has no port reuse parameters.
+    reusePorts = hasPar("reusePorts") && par("reusePorts").boolValue();
+    if (reusePorts) {
+        const int portSlots = par("portSlots");
+        portReuseDelay = par("portReuseDelay");
+        const std::int64_t lastOffset = static_cast<std::int64_t>(portSlots) * portStride - 1;
+        if (portSlots < 1 || portReuseDelay < SIMTIME_ZERO ||
+                lastOffset + std::max(activePortBase, passivePortBase) > 65535 ||
+                (senderModule == receiverModule && lastOffset >= std::abs(activePortBase - passivePortBase)))
+            throw cRuntimeError("Invalid workload port reuse settings");
+        slotFreeAt.assign(portSlots, SIMTIME_ZERO);
+    }
 
     readWorkload(par("workloadFile").stringValue());
     dispatch = new cMessage("workload-starts");
@@ -116,7 +128,10 @@ void WorkloadEndpoint::readWorkload(const char *path)
             continue;
         const int id = number(0, std::numeric_limits<int>::max());
         const auto size = number(4, std::numeric_limits<std::int32_t>::max());
-        const int slot = number(5, 65535);
+        // With port reuse the receiver picks each slot when the flow starts.
+        if (reusePorts && fields[5] != "-1")
+            throw cRuntimeError("Workload row %d in '%s' gives a port slot, but ports are reused", lineNumber, path);
+        const int slot = reusePorts ? 0 : number(5, 65535);
         const std::int64_t lastOffset = (static_cast<std::int64_t>(slot) + 1) * portStride - 1;
         const simtime_t arrival = SimTime::parse(fields[1].c_str());
         if (size == 0 || arrival < SIMTIME_ZERO || (!separateHosts && server == client) ||
@@ -127,13 +142,13 @@ void WorkloadEndpoint::readWorkload(const char *path)
             throw cRuntimeError("Invalid workload transfer on row %d in '%s'", lineNumber, path);
 
         const int port = (sending ? activePortBase : passivePortBase) + slot * portStride;
-        if (!localPorts.insert(port).second)
+        if (!reusePorts && !localPorts.insert(port).second)
             throw cRuntimeError("Workload slot %d reuses a port at terminal %d", slot, terminal);
         // The passive socket and its subflow listeners must exist before the SYN.
         transfers.push_back({arrival + (sending ? SimTime::fromRaw(1) : SIMTIME_ZERO),
-                             id, slot, size, client, sending});
+                             id, reusePorts ? -1 : slot, size, server, client, sending});
         if (!sending)
-            metrics->registerFlow(id, size, arrival, server, client, port, portStride);
+            metrics->registerFlow(id, size, arrival, server, client, reusePorts ? -1 : port, portStride);
     }
     if (!input.eof())
         throw cRuntimeError("Error reading workload '%s'", path);
@@ -156,12 +171,24 @@ bool WorkloadEndpoint::open(const Transfer& transfer)
             return false;
     }
 
+    int slot = transfer.slot;
+    if (reusePorts && transfer.sending) {
+        auto reserved = reservedSlots.find(transfer.id);
+        if (reserved == reservedSlots.end())
+            throw cRuntimeError("Workload flow %d has no port slot from its receiver", transfer.id);
+        slot = reserved->second;
+        reservedSlots.erase(reserved);
+    }
+    else if (reusePorts) {
+        slot = reserveSlot(transfer);
+    }
+
     auto socket = std::make_unique<TcpSocket>();
     socket->setCallback(this);
     socket->setOutputGate(gate("socketOut"));
     const int id = socket->getSocketId();
-    const int portOffset = transfer.slot * portStride;
-    auto& session = sessions.emplace(id, Session{std::move(socket), transfer.id, transfer.bytes, 0, transfer.sending}).first->second;
+    const int portOffset = slot * portStride;
+    auto& session = sessions.emplace(id, Session{std::move(socket), transfer.id, transfer.bytes, 0, transfer.sending, slot}).first->second;
     if (transfer.sending) {
         session.socket->bind(activePortBase + portOffset);
         session.socket->connect(destination, passivePortBase + portOffset);
@@ -172,6 +199,47 @@ bool WorkloadEndpoint::open(const Transfer& transfer)
     }
     metrics->socketOpened(transfer.id, this, id, transfer.sending);
     return true;
+}
+
+WorkloadEndpoint *WorkloadEndpoint::senderEndpoint(int server)
+{
+    auto cached = senders.find(server);
+    if (cached != senders.end())
+        return cached->second;
+    auto *host = getParentModule()->getParentModule()->getSubmodule(senderModule.c_str(), server);
+    for (cModule::SubmoduleIterator it(host); !it.end(); ++it) {
+        if (auto *endpoint = dynamic_cast<WorkloadEndpoint *>(*it)) {
+            if (!endpoint->reusePorts || endpoint->slotFreeAt.size() != slotFreeAt.size())
+                throw cRuntimeError("Workload endpoints must share the port reuse settings");
+            return senders[server] = endpoint;
+        }
+    }
+    throw cRuntimeError("Terminal %d has no workload endpoint", server);
+}
+
+int WorkloadEndpoint::reserveSlot(const Transfer& transfer)
+{
+    auto *sender = senderEndpoint(transfer.server);
+    const simtime_t now = simTime();
+    for (size_t slot = 0; slot < slotFreeAt.size(); ++slot) {
+        if (slotFreeAt[slot] > now || sender->slotFreeAt[slot] > now)
+            continue;
+        // A slot stays held at both ends until each end has closed and the reuse delay has passed.
+        slotFreeAt[slot] = sender->slotFreeAt[slot] = SIMTIME_MAX;
+        if (!sender->reservedSlots.emplace(transfer.id, static_cast<int>(slot)).second)
+            throw cRuntimeError("Workload flow %d reserved a port slot twice", transfer.id);
+        return static_cast<int>(slot);
+    }
+    throw cRuntimeError("No free port slot for workload flow %d from terminal %d to %d. Raise portSlots or "
+                        "lower portReuseDelay.", transfer.id, transfer.server, getParentModule()->getIndex());
+}
+
+void WorkloadEndpoint::releaseSlot(Session& session)
+{
+    if (!reusePorts || session.slot < 0)
+        return;
+    slotFreeAt[session.slot] = simTime() + portReuseDelay;
+    session.slot = -1;
 }
 
 const char *WorkloadEndpoint::socketState(int socketId) const
@@ -188,6 +256,7 @@ void WorkloadEndpoint::cancelSession(int socketId)
     if (it == sessions.end() || it->second.finished)
         return;
     it->second.socket->abort();
+    releaseSlot(it->second);
     sessions.erase(it);
 }
 
@@ -283,6 +352,7 @@ void WorkloadEndpoint::socketClosed(TcpSocket *socket)
 {
     auto& session = sessions.at(socket->getSocketId());
     session.finished = true;
+    releaseSlot(session);
     // Unlike PEER_CLOSED, CLOSED is definitive. A normal active close
     // after queuing the object is not proof of delivery or failure.
     if (session.sending ? !session.payloadSent : session.received < session.bytes)
@@ -293,6 +363,7 @@ void WorkloadEndpoint::socketFailure(TcpSocket *socket, int)
 {
     auto& session = sessions.at(socket->getSocketId());
     session.finished = true;
+    releaseSlot(session);
     metrics->socketFailed(session.flowId);
 }
 

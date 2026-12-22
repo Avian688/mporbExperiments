@@ -21,6 +21,7 @@ class WorkloadEndpoint : public omnetpp::cSimpleModule, public inet::TcpSocket::
         int id;
         int slot;
         std::int64_t bytes;
+        int server;
         int client;
         bool sending;
     };
@@ -31,6 +32,7 @@ class WorkloadEndpoint : public omnetpp::cSimpleModule, public inet::TcpSocket::
         std::int64_t bytes;
         std::int64_t received = 0;
         bool sending;
+        int slot = -1;
         bool payloadSent = false;
         bool closeRequested = false;
         bool finished = false;
@@ -44,6 +46,13 @@ class WorkloadEndpoint : public omnetpp::cSimpleModule, public inet::TcpSocket::
     int passivePortBase = 0;
     int portStride = 0;
     int paddingMss = 0;
+    bool reusePorts = false;
+    omnetpp::simtime_t portReuseDelay;
+    // With port reuse: when each slot may be bound again at this terminal, and the slots receivers chose for
+    // the flows this terminal sends.
+    std::vector<omnetpp::simtime_t> slotFreeAt;
+    std::unordered_map<int, int> reservedSlots;
+    std::unordered_map<int, WorkloadEndpoint *> senders;
     std::vector<Transfer> transfers;
     std::unordered_map<int, Session> sessions;
 
@@ -51,6 +60,9 @@ class WorkloadEndpoint : public omnetpp::cSimpleModule, public inet::TcpSocket::
     void readWorkload(const char *path);
     bool open(const Transfer& transfer);
     void close(Session& session);
+    WorkloadEndpoint *senderEndpoint(int server);
+    int reserveSlot(const Transfer& transfer);
+    void releaseSlot(Session& session);
 
   protected:
     int numInitStages() const override;
