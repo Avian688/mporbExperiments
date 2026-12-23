@@ -17,7 +17,7 @@ import sys
 import numpy as np
 from scipy.optimize import linprog
 
-from runExperimentPathAvailability import SIM_DIR, simulate, write_csv
+from runExperimentPathAvailability import ISL_COUNTS, SIM_DIR, run_name, simulate, write_csv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from plotStyle import RTT_SIZE, plot_style, save_figure, top_legend
@@ -36,12 +36,12 @@ def americas_europe(source, destination):
     return {REGIONS.get(source['region']), REGIONS.get(destination['region'])} == set(GROUP)
 
 
-def results_root(duration):
-    return SIM_DIR / 'experiments/experimentPathAvailability/results' / f'load-{duration}s'
+def results_root(duration, isls=4):
+    return SIM_DIR / 'experiments/experimentPathAvailability/results' / run_name(f'load-{duration}s', isls)
 
 
-def plots_root(duration):
-    return SIM_DIR / 'plots/experimentPathAvailability' / f'load-{duration}s'
+def plots_root(duration, isls=4):
+    return SIM_DIR / 'plots/experimentPathAvailability' / run_name(f'load-{duration}s', isls)
 
 
 def load_paths(root):
@@ -214,18 +214,20 @@ def plot(per_pair, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--duration', type=int, default=DURATION, help=f'Simulated seconds, default {DURATION}')
+    parser.add_argument('--isls', type=int, choices=ISL_COUNTS, default=4,
+                        help='Inter-satellite links per satellite, default 4')
     parser.add_argument('--step', choices=('all', 'simulate', 'model'), default='all')
     parser.add_argument('--rerun', action='store_true', help='Replace an existing completed run')
     args = parser.parse_args()
-    root = results_root(args.duration)
+    root = results_root(args.duration, args.isls)
     if args.step in ('all', 'simulate'):
         if args.rerun or not (root / 'paths.csv.gz').is_file():
             root.mkdir(parents=True, exist_ok=True)
-            simulate(root, args.duration, americas_europe, record_paths=True)
+            simulate(root, args.duration, americas_europe, record_paths=True, isls=args.isls)
         else:
             print(f'Reusing the completed run at {root}')
     if args.step in ('all', 'model'):
-        model(root, plots_root(args.duration))
+        model(root, plots_root(args.duration, args.isls))
 
 
 if __name__ == '__main__':

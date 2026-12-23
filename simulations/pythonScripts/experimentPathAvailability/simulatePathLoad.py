@@ -39,7 +39,7 @@ from workloadTopology import Layout, routing_definitions  # noqa: E402
 from evaluation import MAIN, OMEGA_SHUFFLE_THRESHOLD, PROTOCOLS as EVALUATION_PROTOCOLS  # noqa: E402
 from modelPathLoad import DURATION, PATH_COUNTS, REGIONS, americas_europe, jain, plots_root as model_root  # noqa: E402
 from plotStyle import COLOURS, RTT_SIZE, plot_style, save_figure, top_legend  # noqa: E402
-from runExperimentPathAvailability import SIM_DIR, select_pairs  # noqa: E402
+from runExperimentPathAvailability import ISL_COUNTS, SIM_DIR, check_library, run_name, select_pairs  # noqa: E402
 
 CATALOG_PATHS = 10  # The model ranks up to ten edge-disjoint paths per pair.
 ACCESS_BPS = 100e6
@@ -85,12 +85,12 @@ class PathLoadLayout(Layout):
         return SIM_DIR / 'logs/experimentPathAvailability' / self.root.name
 
 
-def results_root(duration):
-    return SIM_DIR / 'experiments/experimentPathAvailability/results' / f'simulation-{duration}s'
+def results_root(duration, isls=4):
+    return SIM_DIR / 'experiments/experimentPathAvailability/results' / run_name(f'simulation-{duration}s', isls)
 
 
-def plots_root(duration):
-    return SIM_DIR / 'plots/experimentPathAvailability' / f'simulation-{duration}s'
+def plots_root(duration, isls=4):
+    return SIM_DIR / 'plots/experimentPathAvailability' / run_name(f'simulation-{duration}s', isls)
 
 
 def simulated_pairs():
@@ -110,12 +110,12 @@ def simulated_pairs():
     return pairs
 
 
-def layout(root, pairs):
+def layout(root, pairs, isls=4):
     """Terminal 2i sends pair i's traffic and terminal 2i+1 receives it. Saved path group i is pair i."""
     terminals = tuple((f"{site['site']} {pair['pair_id']}", float(site['latitude']), float(site['longitude']))
                       for pair in pairs for site in (pair['sender'], pair['receiver']))
     return PathLoadLayout('pathload', terminals, 'PathLoad', tuple((2 * i, 2 * i + 1) for i in range(len(pairs))),
-                          path_count=CATALOG_PATHS, root=root)
+                          path_count=CATALOG_PATHS, isls_per_satellite=isls, root=root)
 
 
 def case_name(protocol, k):
@@ -294,9 +294,9 @@ def pair_rates(path, pair_count, start, end):
     return rates / ACCESS_BPS
 
 
-def model_rates(duration, pairs, start, end):
+def model_rates(duration, pairs, start, end, isls=4):
     """The model's per-pair rates in the same seconds, keyed by model case, or None if the model has not run."""
-    path = model_root(duration) / 'load_model_pairs.csv'
+    path = model_root(duration, isls) / 'load_model_pairs.csv'
     if not path.is_file():
         return None
     index = {pair['pair_id']: position for position, pair in enumerate(pairs)}
@@ -325,12 +325,12 @@ def model_case(protocol, k):
     return MODEL_CASES[protocol].format(k=k) if protocol in MODEL_CASES else None
 
 
-def analyse(root, output_dir, duration, pairs, selected):
+def analyse(root, output_dir, duration, pairs, selected, isls=4):
     start, end = WARMUP, duration - 1
     simulated = {case_name(protocol, k): pair_rates(output(root, case_name(protocol, k), '.vec'), len(pairs),
                                                     start, end)
                  for protocol, k in selected}
-    model = model_rates(duration, pairs, start, end)
+    model = model_rates(duration, pairs, start, end, isls)
     output_dir.mkdir(parents=True, exist_ok=True)
     seconds = range(start, end)
     write_rows(output_dir / 'simulation_seconds.csv', [
@@ -344,7 +344,8 @@ def analyse(root, output_dir, duration, pairs, selected):
         for i, second in enumerate(seconds) for p, pair in enumerate(pairs)])
     summary = [summary_row(name, 'simulation', rates) for name, rates in simulated.items()]
     if model is None:
-        print(f'No model results at {model_root(duration)}. Run modelPathLoad.py --duration {duration} to compare.')
+        print(f'No model results at {model_root(duration, isls)}. '
+              f'Run modelPathLoad.py --duration {duration} --isls {isls} to compare.')
     else:
         summary += [summary_row(name, 'model', model[key]) for name, key in
                     ((case_name(protocol, k), model_case(protocol, k)) for protocol, k in selected) if key in model]
@@ -394,6 +395,8 @@ def main(argv=None):
     parser.add_argument('--protocols', nargs='+', choices=PROTOCOLS, default=DEFAULT_PROTOCOLS)
     parser.add_argument('--ks', nargs='+', type=int, choices=PATH_COUNTS, default=DEFAULT_KS,
                         help='Paths per multipath connection, default 3')
+    parser.add_argument('--isls', type=int, choices=ISL_COUNTS, default=4,
+                        help='Inter-satellite links per satellite, default 4')
     parser.add_argument('--cores', type=int, default=1)
     parser.add_argument('--step', choices=('all', 'routes', 'simulate', 'analyse'), default='all')
     parser.add_argument('--primary-store', type=Path, help='Reuse primary routes covering the duration from this store')
@@ -406,9 +409,9 @@ def main(argv=None):
         parser.error(f'The duration must leave a measurement window after the {WARMUP} s warmup')
     if args.cores < 1:
         parser.error('--cores must be at least 1')
-    root = results_root(args.duration)
+    root = results_root(args.duration, args.isls)
     pairs = simulated_pairs()
-    path_layout = layout(root, pairs)
+    path_layout = layout(root, pairs, args.isls)
     definitions = routing_definitions(path_layout)
     selected = cases(args.protocols, args.ks)
     if args.dry_run:
@@ -420,6 +423,7 @@ def main(argv=None):
         return
     root.mkdir(parents=True, exist_ok=True)
     if args.step in ('all', 'routes', 'simulate'):
+        check_library()
         route_hash = ensure_routes(args, path_layout, definitions)
     if args.step in ('all', 'simulate'):
         write_inputs(root, path_layout.store, args.duration, len(pairs))
@@ -428,7 +432,7 @@ def main(argv=None):
         print(f'Simulating {len(jobs)} runs of {args.duration} s. Logs in {path_layout.logs}', flush=True)
         parallel(simulate, jobs, args.cores)
     if args.step in ('all', 'analyse'):
-        analyse(root, plots_root(args.duration), args.duration, pairs, selected)
+        analyse(root, plots_root(args.duration, args.isls), args.duration, pairs, selected, args.isls)
 
 
 if __name__ == '__main__':

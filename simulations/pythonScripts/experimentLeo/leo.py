@@ -60,6 +60,7 @@ def shared_definitions():
     spec = importlib.util.spec_from_file_location('shared_leo_routing', SHARED_GENERATOR)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module.ISLS_PER_SATELLITE = 4  # The LEO evaluation always uses four links.
     return module
 
 
@@ -386,7 +387,7 @@ def route_directories(store, *, definitions=SHARED):
             value_hash = ((value_hash ^ byte) * 1099511628211) & ((1 << 64) - 1)
     profile = (f'v3-edge-disjoint-mincost-k{definitions.PATH_COUNT}'
                f'-rtt{definitions.MAX_RTT_SPREAD_MS}ms-pairs-{value_hash:016x}')
-    primary = Path(store).resolve() / f'1584_550_72_22_53_{gs}_ISL'
+    primary = Path(store).resolve() / f'1584_550_72_22_53_{gs}{definitions.isl_tag()}'
     return primary, primary / 'kpaths' / definitions.K_PATH_SNAPSHOT_SET / profile
 
 

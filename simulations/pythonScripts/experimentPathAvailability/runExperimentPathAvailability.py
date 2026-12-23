@@ -24,9 +24,15 @@ K = 10
 PAIR_SEED = 1
 PAIRS_PER_BAND = 100
 SAMPLE_OFFSET = .2
+ISL_COUNTS = (3, 4, 6)
 BANDS = ('Short-haul', 'Regional', 'Long-haul')
 PROJECTS = {'inet4.5': 'INET', 'os3': 'os3', 'leosatellites': 'leosatellites',
             'mporbExperiments': 'mporbExperiments'}
+
+
+def run_name(name, isls):
+    """Results folder name. Four links per satellite keep the original name."""
+    return name if isls == 4 else f'{name}_ISL{isls}'
 
 
 def great_circle_km(first, second):
@@ -59,7 +65,7 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def generate(root, duration, pair_filter=None, record_paths=False):
+def generate(root, duration, pair_filter=None, record_paths=False, isls=4):
     """Write the run inputs. pair_filter(source_site, destination_site) keeps a subset of the drawn pairs, which
     keep their pair_id. record_paths also writes the nodes of each core pair's paths to paths.csv."""
     shared = runpy.run_path(str(SAMPLES_DIR / 'leosatellites/simulations/pythonScripts/routingExamples/generateRoutingExamples.py'))
@@ -80,7 +86,8 @@ def generate(root, duration, pair_filter=None, record_paths=False):
                                       destination_site=sites[pair['destination']]['site']) for pair in pairs])
     (root / 'pairs.txt').write_text(''.join(f'{pair["source"]} {pair["destination"]}\n' for pair in pairs))
     metadata = dict(duration_s=duration, sample_interval_s=1, sample_offset_s=SAMPLE_OFFSET, k=K,
-                    pair_seed=PAIR_SEED, site_count=len(sites), pair_count=len(pairs), population=population)
+                    pair_seed=PAIR_SEED, site_count=len(sites), pair_count=len(pairs), population=population,
+                    isls_per_satellite=isls)
     (root / 'study.json').write_text(json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
 
     lines = ['[General]', 'network = mporbexperiments.pathavailability.PathAvailabilityNetwork',
@@ -88,7 +95,7 @@ def generate(root, duration, pair_filter=None, record_paths=False):
              '**.cmdenv-log-level = off', '**.vector-recording = false', '**.scalar-recording = false',
              '**.bin-recording = false', '**.param-recording = false', '**.statistic-recording = false',
              '*.configurator.loadFiles = false', '*.configurator.configLocation = ".routing-internal"',
-             f'*.configurator.numOfKPaths = {K}',
+             f'*.configurator.numOfKPaths = {K}', f'*.configurator.islsPerSatellite = {isls}',
              '*.configurator.pairFile = "pairs.txt"', '*.configurator.sampleFile = "samples.csv"',
              '*.configurator.attachmentFile = "attachments.csv"',
              *(['*.configurator.pathFile = "paths.csv"'] if record_paths else []),
@@ -132,10 +139,19 @@ def command():
             *(argument for library in libraries for argument in ('-l', str(library)))]
 
 
-def simulate(root, duration, pair_filter=None, record_paths=False):
+def check_library():
+    """An older leosatellites library ignores the link count without an error."""
+    library = SAMPLES_DIR / 'leosatellites/src/libleosatellites'
+    built = [path for path in (library.with_suffix('.so'), library.with_suffix('.dylib')) if path.is_file()]
+    if not any(b'islsPerSatellite' in path.read_bytes() for path in built):
+        raise RuntimeError('Rebuild leosatellites first. Its library is missing or predates islsPerSatellite.')
+
+
+def simulate(root, duration, pair_filter=None, record_paths=False, isls=4):
+    check_library()
     with tempfile.TemporaryDirectory(prefix='run-', dir=root) as temporary:
         stage = Path(temporary)
-        generate(stage, duration, pair_filter, record_paths)
+        generate(stage, duration, pair_filter, record_paths, isls)
         log_path = root / 'simulation.log'
         print(f'Simulating {duration} s. Log at {log_path}', flush=True)
         with log_path.open('w', encoding='utf-8') as log:
@@ -155,22 +171,24 @@ def simulate(root, duration, pair_filter=None, record_paths=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--duration', type=int, default=DURATION, help='Simulated seconds, default 6000')
+    parser.add_argument('--isls', type=int, choices=ISL_COUNTS, default=4,
+                        help='Inter-satellite links per satellite, default 4')
     parser.add_argument('--step', choices=('all', 'generate', 'simulate', 'plot'), default='all')
     parser.add_argument('--rerun', action='store_true', help='Replace an existing completed run')
     args = parser.parse_args()
     if args.duration < 1:
         parser.error('The duration must be at least one second')
-    root = SIM_DIR / 'experiments/experimentPathAvailability/results' / f'{args.duration}s'
+    root = SIM_DIR / 'experiments/experimentPathAvailability/results' / run_name(f'{args.duration}s', args.isls)
     if args.step == 'generate':
         target = root / 'inputs'
         target.mkdir(parents=True, exist_ok=True)
-        generate(target, args.duration)
+        generate(target, args.duration, isls=args.isls)
         print(f'Inputs at {target}')
         return
     if args.step in ('all', 'simulate'):
         if args.rerun or not (root / 'samples.csv.gz').is_file():
             root.mkdir(parents=True, exist_ok=True)
-            simulate(root, args.duration)
+            simulate(root, args.duration, isls=args.isls)
         else:
             print(f'Reusing the completed run at {root}')
     if args.step in ('all', 'plot'):

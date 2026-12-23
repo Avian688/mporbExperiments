@@ -10,6 +10,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'simulations/pythonScripts/experimentPathAvailability'))
 
 import simulatePathLoad as sim  # noqa: E402
+from workloadTopology import write_topology  # noqa: E402
 
 
 def write_vector(path, rates):
@@ -44,6 +45,25 @@ class PairsTest(unittest.TestCase):
         self.assertEqual(len({terminal[1:] for terminal in boston}), 1)
         definitions = sim.routing_definitions(layout)
         self.assertEqual((definitions.PATH_COUNT, definitions.MAX_RTT_SPREAD_MS), (10, 1000))
+
+
+class LinkCountTest(unittest.TestCase):
+    def test_each_link_count_has_its_own_folders_and_routes(self):
+        pairs = sim.simulated_pairs()
+        for isls, suffix, tag in ((3, '_ISL3', '_ISL3'), (4, '', '_ISL'), (6, '_ISL6', '_ISL6')):
+            root = sim.results_root(600, isls)
+            self.assertEqual(root.name, f'simulation-600s{suffix}')
+            self.assertEqual(sim.plots_root(600, isls).name, root.name)
+            self.assertEqual(sim.model_root(600, isls).name, f'load-600s{suffix}')
+            layout = sim.layout(root, pairs, isls)
+            routes, _ = sim.leo.route_directories(layout.store, definitions=sim.routing_definitions(layout))
+            self.assertEqual(routes.name, f'1584_550_72_22_53_100{tag}')
+            with tempfile.TemporaryDirectory() as temporary:
+                topology = Path(temporary) / 'topology.ini'
+                write_topology(topology, 600, layout)
+                lines = [line for line in topology.read_text().splitlines() if 'islsPerSatellite' in line]
+            # Four links leave the file unchanged, so earlier saved routes are still reused.
+            self.assertEqual(lines, [] if isls == 4 else [f'*.configurator.islsPerSatellite = {isls}'])
 
 
 class InputsTest(unittest.TestCase):
@@ -148,7 +168,7 @@ class AnalysisTest(unittest.TestCase):
                 writer.writerow(['time_s', 'pair_id', 'pair', 'shortest', 'balanced_k2'])
                 for second in range(14):
                     writer.writerows([[second, 7, 'A–B', .25, .5], [second, 9, 'C–D', .75, .5]])
-            with mock.patch.object(sim, 'model_root', lambda duration: model):
+            with mock.patch.object(sim, 'model_root', lambda duration, isls: model):
                 _, summary = sim.analyse(root, plots, 14, pairs, selected)
             rows = {(row['case'], row['source']): row for row in summary}
             self.assertAlmostEqual(rows['OrbSingle_K1', 'simulation']['mean_min'], .2)

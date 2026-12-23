@@ -25,7 +25,7 @@ The repository also includes an [unloaded LEO ping baseline](simulations/experim
 
 ## LEO path availability
 
-Build the release `mporbExperiments` library, then run from
+Build the release `leosatellites` and `mporbExperiments` libraries, then run from
 `simulations/pythonScripts/experimentPathAvailability`.
 
 ```sh
@@ -110,6 +110,11 @@ RTT plot then gains an Internet line.
 Use `--step plot` to regenerate the figures, `--step generate` to inspect
 the inputs, or `--duration 17` to exercise the first handover in a short run.
 
+`--isls 3` or `--isls 6` gives each satellite three or six inter-satellite
+links instead of four. Those runs, plots and routes go in their own folders,
+such as `6000s_ISL3`. `modelPathLoad.py` and `simulatePathLoad.py` take the
+same option.
+
 ### Link sharing model
 
 `modelPathLoad.py` reruns the study for only the 18 sampled Americas–Europe
@@ -179,8 +184,8 @@ The first step saves routes for the 36 terminals. It reuses primary routes
 from `leosatellites/simulations/leoSaves` when they cover the duration.
 `--primary-store` names another store, such as the Eastbound workload's
 `../../experiments/experimentWorkload/eastbound/results/routes`. Otherwise one
-route-only simulation generates them. Build `orbtcp`, `mptcp`, `mporb`,
-`leocc`, `satcp` and `mporbExperiments` first, then run from
+route-only simulation generates them. Build `leosatellites`, `orbtcp`,
+`mptcp`, `mporb`, `leocc`, `satcp` and `mporbExperiments` first, then run from
 `simulations/pythonScripts/experimentPathAvailability`:
 
 ```bash

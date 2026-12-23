@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Scene setup adapted from LeoSatellites; all extensions live in this project.
 #include "MpOrbLeoOsgVisualizer.h"
+#include "common/LeoInterSatelliteLinks.h"
 
 #include <algorithm>
 #include <cmath>
@@ -342,6 +343,8 @@ void MpOrbLeoOsgVisualizer::initializeInterSatelliteLinks()
     if (!showInterSatelliteLinks)
         return;
 
+    const int planes = getParentModule()->par("numOfPlanes");
+    const int islsPerSatellite = par("islsPerSatellite");
     interSatelliteLinks.reserve(2 * numSatellites);
     for (int satellite = 0; satellite < numSatellites; ++satellite) {
         const int plane = satellite / satellitesPerPlane;
@@ -351,8 +354,7 @@ void MpOrbLeoOsgVisualizer::initializeInterSatelliteLinks()
         if (nextInPlane < numSatellites)
             interSatelliteLinks.emplace_back(satellite, nextInPlane);
 
-        const int nextPlane = satellite + satellitesPerPlane;
-        if (nextPlane < numSatellites)
+        for (int nextPlane : getNextPlaneSatellites(satellite, numSatellites, planes, satellitesPerPlane, islsPerSatellite))
             interSatelliteLinks.emplace_back(satellite, nextPlane);
     }
 

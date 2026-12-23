@@ -134,6 +134,7 @@ class Layout:
     pairs: tuple[tuple[int, int], ...]
     default_offered_mbps: float = DEFAULT_OFFERED_MBPS
     path_count: int = PATH_COUNT
+    isls_per_satellite: int = 4
 
     @property
     def route_pairs(self):
@@ -186,6 +187,7 @@ def routing_definitions(layout):
     )
     generator.K_PATH_SNAPSHOT_SET = layout.snapshot_set
     generator.PATH_COUNT = layout.path_count
+    generator.ISLS_PER_SATELLITE = layout.isls_per_satellite
     return generator
 
 
