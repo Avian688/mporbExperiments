@@ -58,6 +58,11 @@ def select_pairs(sites):
     raise ValueError('Could not draw a pair sample that covers all terminal sites')
 
 
+def read_csv(path):
+    with path.open(encoding='utf-8', newline='') as file:
+        return list(csv.DictReader(file))
+
+
 def write_csv(path, rows):
     with path.open('w', encoding='utf-8', newline='') as file:
         writer = csv.DictWriter(file, fieldnames=list(rows[0]))
@@ -65,35 +70,43 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def generate(root, duration, pair_filter=None, record_paths=False, isls=4):
-    """Write the run inputs. pair_filter(source_site, destination_site) keeps a subset of the drawn pairs, which
-    keep their pair_id. record_paths also writes the nodes of each core pair's paths to paths.csv."""
+def shared_ground_stations():
+    """The 100 ground stations of the other LEO experiments."""
     shared = runpy.run_path(str(SAMPLES_DIR / 'leosatellites/simulations/pythonScripts/routingExamples/generateRoutingExamples.py'))
-    ground = [(name, *coords) for name, coords in shared['CITY_COORDINATES'].items()]
-    ground.extend((row['Location Comment'], row['Latitude'], row['Longitude'])
+    ground = [dict(name=name, latitude=latitude, longitude=longitude)
+              for name, (latitude, longitude) in shared['CITY_COORDINATES'].items()]
+    ground.extend(dict(name=row['Location Comment'], latitude=row['Latitude'], longitude=row['Longitude'])
                   for row in shared['load_ground_stations']())
-    with (SCRIPT_DIR / 'sites.csv').open(encoding='utf-8', newline='') as file:
-        sites = list(csv.DictReader(file))
-    if len(sites) != 100 or len({site['site'] for site in sites}) != 100 or len(ground) != 100:
-        raise ValueError('Expected 100 distinct terminal sites and the shared 100 gateway locations')
+    return ground
+
+
+def generate(root, duration, ground, pair_filter=None, record_paths=False, isls=4):
+    """Write the run inputs. ground lists the ground stations. pair_filter(source_site, destination_site) keeps a
+    subset of the drawn pairs, which keep their pair_id. record_paths also writes the nodes of each core pair's
+    paths to paths.csv."""
+    sites = read_csv(SCRIPT_DIR / 'sites.csv')
+    if len(sites) != 100 or len({site['site'] for site in sites}) != 100:
+        raise ValueError('Expected 100 distinct terminal sites')
     pairs, population = select_pairs(sites)
     pairs = [dict(pair_id=index, **pair) for index, pair in enumerate(pairs)
              if pair_filter is None or pair_filter(sites[pair['source']], sites[pair['destination']])]
     if not pairs:
         raise ValueError('The pair filter keeps no pairs')
+    write_csv(root / 'ground_stations.csv', ground)
     write_csv(root / 'sites.csv', [dict(site_id=index, **site) for index, site in enumerate(sites)])
     write_csv(root / 'pairs.csv', [dict(**pair, source_site=sites[pair['source']]['site'],
                                       destination_site=sites[pair['destination']]['site']) for pair in pairs])
     (root / 'pairs.txt').write_text(''.join(f'{pair["source"]} {pair["destination"]}\n' for pair in pairs))
     metadata = dict(duration_s=duration, sample_interval_s=1, sample_offset_s=SAMPLE_OFFSET, k=K,
                     pair_seed=PAIR_SEED, site_count=len(sites), pair_count=len(pairs), population=population,
-                    isls_per_satellite=isls)
+                    isls_per_satellite=isls, ground_station_count=len(ground))
     (root / 'study.json').write_text(json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
 
     lines = ['[General]', 'network = mporbexperiments.pathavailability.PathAvailabilityNetwork',
              f'sim-time-limit = {duration}s', 'cmdenv-express-mode = true', 'record-eventlog = false',
              '**.cmdenv-log-level = off', '**.vector-recording = false', '**.scalar-recording = false',
              '**.bin-recording = false', '**.param-recording = false', '**.statistic-recording = false',
+             f'*.numOfGS = {len(ground)}',
              '*.configurator.loadFiles = false', '*.configurator.configLocation = ".routing-internal"',
              f'*.configurator.numOfKPaths = {K}', f'*.configurator.islsPerSatellite = {isls}',
              '*.configurator.pairFile = "pairs.txt"', '*.configurator.sampleFile = "samples.csv"',
@@ -118,7 +131,7 @@ def generate(root, duration, pair_filter=None, record_paths=False, isls=4):
              '*.groundStation[*].mobility.initFromDisplayString = false',
              '*.userTerminal[*].mobility.initFromDisplayString = false']
     for kind, name_parameter, rows in (
-        ('groundStation', 'cityName', ground),
+        ('groundStation', 'cityName', [(row['name'], row['latitude'], row['longitude']) for row in ground]),
         ('userTerminal', 'terminalName', [(site['site'], site['latitude'], site['longitude']) for site in sites]),
     ):
         for index, (name, latitude, longitude) in enumerate(rows):
@@ -147,11 +160,11 @@ def check_library():
         raise RuntimeError('Rebuild leosatellites first. Its library is missing or predates islsPerSatellite.')
 
 
-def simulate(root, duration, pair_filter=None, record_paths=False, isls=4):
+def simulate(root, duration, ground, pair_filter=None, record_paths=False, isls=4):
     check_library()
     with tempfile.TemporaryDirectory(prefix='run-', dir=root) as temporary:
         stage = Path(temporary)
-        generate(stage, duration, pair_filter, record_paths, isls)
+        generate(stage, duration, ground, pair_filter, record_paths, isls)
         log_path = root / 'simulation.log'
         print(f'Simulating {duration} s. Log at {log_path}', flush=True)
         with log_path.open('w', encoding='utf-8') as log:
@@ -163,8 +176,8 @@ def simulate(root, duration, pair_filter=None, record_paths=False, isls=4):
             with (stage / f'{name}.csv').open('rb') as source, \
                     gzip.open(stage / f'{name}.csv.gz', 'wb', compresslevel=3) as output:
                 shutil.copyfileobj(source, output)
-        for name in ('study.ini', 'pairs.txt', 'sites.csv', 'pairs.csv', 'study.json', 'attachments.csv',
-                     *(f'{name}.csv.gz' for name in outputs)):
+        for name in ('study.ini', 'pairs.txt', 'ground_stations.csv', 'sites.csv', 'pairs.csv', 'study.json',
+                     'attachments.csv', *(f'{name}.csv.gz' for name in outputs)):
             (stage / name).replace(root / name)
 
 
@@ -179,16 +192,20 @@ def main():
     if args.duration < 1:
         parser.error('The duration must be at least one second')
     root = SIM_DIR / 'experiments/experimentPathAvailability/results' / run_name(f'{args.duration}s', args.isls)
+    ground = read_csv(SCRIPT_DIR / 'ground_stations.csv')
     if args.step == 'generate':
         target = root / 'inputs'
         target.mkdir(parents=True, exist_ok=True)
-        generate(target, args.duration, isls=args.isls)
+        generate(target, args.duration, ground, isls=args.isls)
         print(f'Inputs at {target}')
         return
     if args.step in ('all', 'simulate'):
+        saved = root / 'ground_stations.csv'
         if args.rerun or not (root / 'samples.csv.gz').is_file():
             root.mkdir(parents=True, exist_ok=True)
-            simulate(root, args.duration, isls=args.isls)
+            simulate(root, args.duration, ground, isls=args.isls)
+        elif not saved.is_file() or read_csv(saved) != ground:
+            raise SystemExit(f'The run at {root} used other ground stations. Use --rerun to replace it.')
         else:
             print(f'Reusing the completed run at {root}')
     if args.step in ('all', 'plot'):

@@ -32,12 +32,23 @@ Build the release `leosatellites` and `mporbExperiments` libraries, then run fro
 python3 runExperimentPathAvailability.py
 ```
 
-The default run uses the Starlink first-shell model and the existing 100
-gateway locations. The 100 terminal sites represent approximate city centres
+The default run uses the Starlink first-shell model and 292 live Starlink
+gateways. The 100 terminal sites represent approximate city centres
 across six regions. The fixed seed selects 100 unordered pairs in each
 great-circle distance band (under 1,000 km, 1,000–4,000 km, over 4,000 km),
 with at least one selected pair per site. The results include the exact
-site and pair lists and a separate summary of sampled North America–Europe pairs.
+gateway, site and pair lists and a separate summary of sampled North
+America–Europe pairs.
+
+`ground_stations.csv` holds the gateways. They come from the community map
+[Unofficial Starlink Global Gateways & PoPs](https://www.google.com/maps/d/viewer?mid=1805q6rlePY4WZd8QMOaNe2BqAgFkYBY)
+by Nathan Owens, downloaded on 23 December 2026. A gateway is included if its
+marker, operational fields or status show it as live, unless its status or notes
+say it is not built, taken down, of unknown status, a satellite tracking site or
+not a real gateway. Sites within 1 km of each other count once. Eight have only
+rough positions, because the map says their locations are unknown or withheld.
+The map's folders of community gateways, backbone sites and quad-band sites are
+left out.
 
 The experiment runs for 6,000 s with 100 ms mobility updates and 15 s handover
 checks. It samples 300 pairs once per second, about 0.2 s after each integer
@@ -49,6 +60,8 @@ disjointness test. Terminals on the same satellite have one direct route.
 The study runs without traffic or forwarding route saves.
 
 Results go under `simulations/experiments/experimentPathAvailability/results/6000s`.
+The script stops if a finished run there used other gateways. Use `--rerun` to
+replace that run.
 `samples.csv.gz` holds the per-pair measurements and `attachments.csv` holds
 the exact attachment changes. Plots and summary CSVs go under
 `simulations/plots/experimentPathAvailability/6000s`. Path availability is
@@ -118,9 +131,10 @@ same option.
 ### Link sharing model
 
 `modelPathLoad.py` reruns the study for only the 18 sampled Americas–Europe
-pairs over 600 s. The configurator's `pathFile` parameter makes it write the
-satellites and gateways of each pair's shortest path and edge-disjoint paths
-every second, to `results/load-600s/paths.csv.gz`. The model orients every
+pairs over 600 s. It uses the 100 ground stations of the other LEO experiments,
+as the simulation below does. The configurator's `pathFile` parameter makes it
+write the satellites and gateways of each pair's shortest path and edge-disjoint
+paths every second, to `results/load-600s/paths.csv.gz`. The model orients every
 path from the Americas end to the Europe end. It gives every link, including
 each pair's access link, the same capacity, as in the simulations. Every pair
 has an equal, saturating demand. Each second it computes each pair's max-min

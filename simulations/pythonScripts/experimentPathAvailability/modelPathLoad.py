@@ -17,7 +17,8 @@ import sys
 import numpy as np
 from scipy.optimize import linprog
 
-from runExperimentPathAvailability import ISL_COUNTS, SIM_DIR, run_name, simulate, write_csv
+from runExperimentPathAvailability import (ISL_COUNTS, SIM_DIR, run_name, shared_ground_stations, simulate,
+                                           write_csv)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from plotStyle import RTT_SIZE, plot_style, save_figure, top_legend
@@ -223,7 +224,9 @@ def main():
     if args.step in ('all', 'simulate'):
         if args.rerun or not (root / 'paths.csv.gz').is_file():
             root.mkdir(parents=True, exist_ok=True)
-            simulate(root, args.duration, americas_europe, record_paths=True, isls=args.isls)
+            # The packet simulation of these pairs uses the shared stations too.
+            simulate(root, args.duration, shared_ground_stations(), americas_europe, record_paths=True,
+                     isls=args.isls)
         else:
             print(f'Reusing the completed run at {root}')
     if args.step in ('all', 'model'):

@@ -450,9 +450,7 @@ def plot_rtt_cdfs(plt, output, rtt_cdfs):
             ax.plot([*np.quantile(values, quantiles), max(EXTRA_RTT_LIMIT_PCT, values[-1])],
                     [*quantiles * share, share], color=colour, marker=marker, markevery=40, linewidth=.75,
                     label=region_label(group))
-        # The path name sits inside the empty lower right, so the figure is as tall as the single-column plots.
-        ax.text(.96, .12, title, transform=ax.transAxes, ha='right', va='bottom')
-        ax.set(xlabel='Extra RTT (%)', xlim=(0, EXTRA_RTT_LIMIT_PCT), ylim=(0, 1), yticks=(0, .5, 1))
+        ax.set(xlabel=f'Extra RTT, {title} (%)', xlim=(0, EXTRA_RTT_LIMIT_PCT), ylim=(0, 1), yticks=(0, .5, 1))
         # Drop the rightmost tick label except on the last panel so neighbouring labels do not touch.
         ax.xaxis.set_major_locator(plt.MultipleLocator(50))
         if ax is not axes.flat[-1]:
