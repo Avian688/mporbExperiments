@@ -70,6 +70,7 @@ class WorkloadTcpDiagnostics : private omnetpp::cListener
     omnetpp::simsignal_t appliedShuffleSignal;
     omnetpp::simsignal_t omegaBoostSignal;
 
+    void watchSubflows(omnetpp::cModule *metaConnection);
     void watchConnection(omnetpp::cModule *module, const Identity& identity);
     void sample(omnetpp::cComponent *source, omnetpp::simsignal_t signal, double value);
     void samplePintHop(omnetpp::cComponent *source, Trace& trace);

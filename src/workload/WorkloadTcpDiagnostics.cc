@@ -119,9 +119,15 @@ void WorkloadTcpDiagnostics::watch(int flowId, cModule *terminal, int socketId, 
         appIdentity.moduleId = -1;
         appTraces.try_emplace(flowId, Trace{appIdentity, {}}).first->second.identity = appIdentity;
     }
+    watchSubflows(meta);
+}
 
+void WorkloadTcpDiagnostics::watchSubflows(cModule *metaConnection)
+{
+    const Identity identity = tcpTraces.at(metaConnection->getId()).identity;
     std::unordered_map<int, int> *senderPorts = nullptr;
-    if (sender && detailedSender) {
+    if (identity.sender && detailedSender) {
+        auto *terminal = metaConnection->getParentModule()->getParentModule();
         auto *ipv4 = terminal->getModuleByPath(".ipv4.ip");
         if (!ipv4)
             throw cRuntimeError("Missing sender IPv4 module at %s", terminal->getFullPath().c_str());
@@ -132,11 +138,12 @@ void WorkloadTcpDiagnostics::watch(int flowId, cModule *terminal, int socketId, 
     }
 
     // The saved path rank is encoded by the offset within the flow's port block.
-    for (auto *subflow : meta->getSubflows()) {
+    for (auto *subflow : check_and_cast<inet::tcp::MpTcpConnection *>(metaConnection)->getSubflows()) {
         const int port = subflow->getLocalPort();
-        if (port <= basePort)
+        if (port <= identity.localPort)
             continue;
-        watchConnection(subflow, Identity{flowId, sender, terminal->getIndex(), port - basePort, port, subflow->getId()});
+        watchConnection(subflow, Identity{identity.flowId, identity.sender, identity.terminal,
+                                          port - identity.localPort, port, subflow->getId()});
         if (senderPorts)
             (*senderPorts)[port] = subflow->getId();
     }
@@ -188,6 +195,9 @@ void WorkloadTcpDiagnostics::sample(cComponent *source, simsignal_t signal, doub
         return;
     auto& trace = tcpTraces.at(source->getId());
     add(trace, signal, value);
+    // The sender's joins open after this trace has started.
+    if (trace.identity.sender && trace.identity.rank == 0)
+        watchSubflows(check_and_cast<cModule *>(source));
     if (detailedSender && value != 0 && (signal == appliedShuffleSignal || signal == omegaBoostSignal)) {
         const auto& id = trace.identity;
         adjustments << id.flowId << ',' << id.terminal << ',' << id.rank << ',' << simTime()

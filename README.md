@@ -1005,7 +1005,8 @@ Paths share neither core links nor access links; the two connections contend at
 each core link. Access capacity is 10 Gbps, so aggregate traffic is not limited
 by one common sender access link. End hosts do not forward other hosts' traffic.
 
-Both subflows start at connection establishment and use `defaultCwnd`. Their
+The second subflow opens once the first has carried data. Both use
+`defaultCwnd`. Their
 source interfaces and destination interface addresses are pinned to their
 respective paths. Starts are independently drawn in [1 s, 2 s] per connection,
 with identical draws across controllers and RTT cases. An initial 1 MiB write

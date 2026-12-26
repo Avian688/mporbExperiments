@@ -72,8 +72,8 @@ def extract_ping(config):
 
 
 def sender_ranks(vectors, source, k, single):
-    # The ACTIVE side creates its meta connection, then all K slots synchronously
-    # in ascending slot order (MpTcpFlowScheduler::createInitialSubflows).
+    # The ACTIVE side creates its meta connection, then all K slots in ascending
+    # slot order (MpTcpFlowScheduler::createInitialSubflows and processTimer).
     # ICMP exists only in the separate prepass. Never infer ranks from receiver
     # IDs, RTT order, or only the subflows that successfully exchanged data.
     pattern = re.compile(rf'\.userTerminal\[{source}\]\.tcp\.conn-(\d+)$')

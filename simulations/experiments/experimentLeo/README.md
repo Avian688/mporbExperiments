@@ -39,7 +39,8 @@ start-time run and reused as the comparison column in every K heatmap.
 
 Multipath uses only the saved **EdgeDisjoint** catalog. The first K ranks of its
 ten-path catalog are selected with source/server ports `4000+rank`/`1000+rank`.
-All subflows are created at the start; the scheduler is `defaultCwnd`. When fewer
+The other subflows open once the first has carried data; the scheduler is
+`defaultCwnd`. When fewer
 than K paths exist, K remains requested; unavailable ranks drop traffic under
 the existing LEO routing behaviour. No path duplication or automatic fallback
 is added. Core links are edge-disjoint within each connection; the source and
@@ -147,7 +148,7 @@ packet-size/serialization and time-binning effects as well as queueing; it is
 not a pure queue-delay measurement. No RTT is extrapolated through outages.
 
 Sender rank identity uses the active-side construction order: one meta
-connection followed by K synchronously created slots in ascending order. Empty
+connection followed by K slots in ascending order. Empty
 registered RTT vectors remain in the identity check. The extractor requires
 exactly K+1 sender RTT vectors and fails if this contract changes. It never
 assigns ranks using receiver arrival order or observed RTT magnitude. Per-run

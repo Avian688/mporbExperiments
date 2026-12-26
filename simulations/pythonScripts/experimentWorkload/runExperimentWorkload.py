@@ -63,7 +63,7 @@ PORT_STRIDE = PATH_COUNT + 1  # One meta port followed by the subflow ports.
 # SpaceGEN Web's smaller downloads give about six times as many as web search, more than one port slot per
 # download allows. Its runs reuse each slot once both ends have closed and the delay has passed. The delay
 # covers TIME_WAIT (2 * TCP_MSL) and subflows that close after the connection. Web search keeps one slot per
-# download, so its earlier results and diagnostics still reproduce.
+# download, as in its earlier runs.
 PORT_SLOTS = (ACTIVE_PORT - PASSIVE_PORT) // PORT_STRIDE
 TCP_MSL = 5
 PORT_REUSE_DELAY = 60
