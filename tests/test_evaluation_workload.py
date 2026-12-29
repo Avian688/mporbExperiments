@@ -97,7 +97,8 @@ class WorkloadEvaluationTests(unittest.TestCase):
             parallel.assert_not_called()
             libraries.assert_not_called()
             manifests = list((Path(directory) / 'drain/poisson-uniform/web').rglob('85Mbps/matrix.json'))
-            self.assertEqual(len(manifests), 9)
+            self.assertEqual(len(manifests), 8)
+            self.assertEqual({m.parents[3].name for m in manifests}, {f'experiment{i}' for i in range(1, 6)})
             schedules = {}
             for manifest in manifests:
                 specs = json.loads(manifest.read_text())

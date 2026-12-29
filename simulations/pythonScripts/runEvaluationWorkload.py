@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Experiments 1–6 with finite downloads from SpaceGEN Web by default."""
+"""Run Experiments 1–5 with finite downloads from SpaceGEN Web by default."""
 
 import argparse
 import csv
@@ -29,7 +29,8 @@ PROFILES = {
 }
 DEFAULT_WORKLOAD = 'web'
 SPACEGEN_COMMIT = '158cd35785ab1e2236d830f4eeef8a7f944c1790'
-EXPERIMENTS = ('1', '2', '3', '4', '5', '6')
+DEFAULT_EXPERIMENTS = ('1', '2', '3', '4', '5')
+EXPERIMENTS = (*DEFAULT_EXPERIMENTS, '6')
 DEFAULT_LOAD = .85
 REFERENCE_MBPS = 100
 POISSON_PROFILE = 'poisson-uniform'
@@ -181,7 +182,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--boost-ablation', action='store_true',
                         help='Compare six matched controllers in static Experiment 1 (20/60/100 Mbps) at 170 Mbps with Web arrivals and drain')
-    parser.add_argument('--experiments', nargs='+', choices=EXPERIMENTS)
+    parser.add_argument('--experiments', nargs='+', choices=EXPERIMENTS,
+                        help='Defaults to 1–5. Experiment 6 is opt-in.')
     parser.add_argument('--protocols', nargs='+', choices=tuple(evaluation.PROTOCOLS),
                         help='Poisson suite defaults to ' + ', '.join(WORKLOAD_PROTOCOLS))
     parser.add_argument('--variants', nargs='+', choices=tuple(v for variants in evaluation.VARIANTS.values() for v in variants))
@@ -235,7 +237,7 @@ def main():
         args.experiments = args.experiments or ('1', '2')
         if set(args.experiments) - {'1', '2'}:
             parser.error('--step fairness supports Experiments 1 and 2')
-    args.experiments = args.experiments or EXPERIMENTS
+    args.experiments = args.experiments or DEFAULT_EXPERIMENTS
     if args.load is None:
         args.load = DEFAULT_LOAD
     if args.legacy_results and not saved_only:

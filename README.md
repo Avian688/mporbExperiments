@@ -6,7 +6,7 @@
 | --- | --- |
 | [Bulk-transfer evaluation](#mporb-evaluation) | Controlled MPOrb microbenchmarks. A and B isolate the utilisation boost and bandwidth shuffling. Experiments 1–6 compare controllers under asymmetric load, different subflow counts, RTT differences, changing route sharing, access limits and overlapping paths. |
 | [Mechanism experiments](#mechanism-experiments) | Short runs that switch off one OmegaPlus mechanism at a time: startup (M0), startup and reclaim (M1), Delta (M2 and M2rtt), and Alpha and starter counting (M3). |
-| [Finite-download evaluation](#mporb-workload-evaluation) | Runs Experiments 1–6 with SpaceGEN Web object sizes and seeded arrivals to measure transfer completion time, goodput and fairness under finite demand. |
+| [Finite-download evaluation](#mporb-workload-evaluation) | Runs Experiments 1–5 by default with SpaceGEN Web object sizes and seeded arrivals to measure transfer completion time, goodput and fairness under finite demand. |
 | [LEO path availability](#leo-path-availability) | Measures how often 300 terminal pairs have 1–10 core edge-disjoint paths, and the propagation RTT overhead of those paths. Models and simulates how 18 Americas–Europe pairs share links. |
 | [LEO workload](#experimentworkload) | Evaluates finite downloads with SpaceGEN Web sizes over the moving constellation. Includes the original `legacy` layout and two eastbound layouts with 72 and 76 pairs. |
 | [ExperimentLeo](simulations/experiments/experimentLeo/README.md) | Five persistent US–UK downloads on the constellation for 300 s. Compares controllers and subflow counts using saved routes. |
@@ -283,19 +283,19 @@ link, a path change, recovery, or `omegaStartupRounds` committed updates
 
 ## MPOrb workload evaluation
 
-Run Experiments 1–6 with **SpaceGEN Web** from `simulations/pythonScripts`
-after building the release libraries. The default command uses Web alone.
+Run Experiments 1–5 with **SpaceGEN Web** from `simulations/pythonScripts`
+after building the release libraries. Experiment 6 is opt-in via `--experiments 6`.
 
 ```sh
 python3 runEvaluationWorkload.py --cores 25
 ```
 
-This selects 1,290 runs across 43 settings, five 300 s trials and six
+This selects 1,260 runs across 42 settings, five 300 s trials and six
 controllers per setting. The controllers are MPOrb (`OmegaPlus`), OLIA, BALIA,
 uncoupled OrbCC, uncoupled LeoCC and uncoupled SaTCP. Add `--protocols` with
 `Omega` to include the earlier model. Experiment 4 includes handovers by default. Add
 `--experiment4-handover both` to also run the cases without outages
-(1,470 runs total). Use `--dry-run` to list cases, `--step generate` to
+(1,440 runs total). Use `--dry-run` to list cases, `--step generate` to
 inspect schedules or `--step plot` to replot the selected results.
 `--experiments`, `--protocols`, `--values` and `--trials` narrow the selection.
 
