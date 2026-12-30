@@ -25,7 +25,7 @@ import time
 import saveWorkloadRoutes as routes
 from saveWorkloadRoutes import leo, runner
 from runExperiments import STOP, terminate
-from workloadFlows import DEFAULT_PROFILE, DEFAULT_WORKLOAD_SEED, PROFILES, assign_pairs, generate_flows, size_profile
+from workloadFlows import DEFAULT_PROFILE, DEFAULT_WORKLOAD_SEED, PROFILES, assign_pairs, generate_flows, replay_pairs, size_profile
 from workloadTopology import (
     DEFAULT_LAYOUT, DEFAULT_OFFERED_MBPS, DURATION, LAYOUT_NAMES, PAIRS, PATH_COUNT, get_layout, routing_definitions,
 )
@@ -88,6 +88,13 @@ def arrival_window(duration):
     # Short pilot runs keep a proportionate interval for arrivals and drain.
     scale = duration / DURATION
     return 10 * scale, 490 * scale
+
+
+def layout_flows(layout, start, end, offered_mbps, seed, profile=DEFAULT_PROFILE):
+    flows = generate_flows(start, end, offered_mbps, seed, profile)
+    if layout.replays_pairs:
+        return replay_pairs(flows, layout.pairs)
+    return flows if layout.pairs == PAIRS else assign_pairs(flows, layout.pairs, seed)
 
 
 def port_slots(flows, terminal_count):
@@ -514,7 +521,7 @@ def main(argv=None):
     parser.add_argument('--sim-time', type=float, default=DURATION, help='Simulation duration in seconds (default: 600)')
     parser.add_argument('--route-store', type=Path, help='Override the selected layout’s saved route store')
     parser.add_argument('--offered-mbps', type=float,
-                        help='Expected offered payload in Mbps (default: 520 for eastbound76, otherwise 640)')
+                        help='Expected offered payload in Mbps (default: 520 for eastbound76, 670 for eastbound24, otherwise 640)')
     parser.add_argument('--profile', choices=PROFILES, default=DEFAULT_PROFILE,
                         help='Download sizes: SpaceGEN Web, or the earlier web search (default: %(default)s)')
     parser.add_argument('--workload-seed', nargs='+', type=int,
@@ -603,11 +610,9 @@ def main(argv=None):
     with ExitStack() as batches:
         jobs = []
         for seed in seeds:
-            flows = generate_flows(start, end, args.offered_mbps, seed, args.profile)
+            flows = layout_flows(layout, start, end, args.offered_mbps, seed, args.profile)
             if not flows:
                 raise ValueError(f'Workload seed {seed} has no arrivals. Increase the load or duration.')
-            if layout.pairs != PAIRS:
-                flows = assign_pairs(flows, layout.pairs, seed)
             if reuses_ports(args.profile):
                 # The receiving endpoint picks each slot when the download starts.
                 slots, max_offset = [-1] * len(flows), PORT_SLOTS * PORT_STRIDE - 1

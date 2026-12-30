@@ -125,6 +125,25 @@ EASTBOUND76_ADDED_PAIRS = {
 }
 EASTBOUND76_PAIRS = tuple(sorted((set(PAIRS) - EASTBOUND76_REMOVED_PAIRS) | EASTBOUND76_ADDED_PAIRS))
 
+# Each eastbound sender becomes three nearby towns (GeoNames coordinates). They keep the sender's nine clients, three
+# consecutive ones each, so every pair keeps its position in PAIRS. Senders come first to keep the route-solving
+# orientation.
+EASTBOUND24_SENDERS = (
+    (("Cambridge", 42.3751, -71.10561), ("Quincy", 42.25288, -71.00227), ("Waltham", 42.37649, -71.23561)),
+    (("Yonkers", 40.9304, -73.89789), ("New Rochelle", 40.91149, -73.78235), ("Hempstead", 40.70621, -73.61874)),
+    (("Camden", 39.92595, -75.11962), ("Norristown", 40.1215, -75.3399), ("Levittown", 40.15511, -74.82877)),
+    (("Leesburg", 39.11566, -77.5636), ("Reston", 38.96872, -77.3411), ("Manassas", 38.75095, -77.47527)),
+    (("Pawtucket", 41.87871, -71.38256), ("Warwick", 41.7001, -71.41617), ("Woonsocket", 42.00288, -71.51478)),
+    (("Elizabeth", 40.66399, -74.2107), ("Paterson", 40.91677, -74.17181), ("Morristown", 40.79677, -74.48154)),
+    (("Chester", 39.84753, -75.35785), ("New Castle", 39.65948, -75.56359), ("West Chester", 39.96097, -75.60804)),
+    (("Towson", 39.4015, -76.60191), ("Columbia", 39.24038, -76.83942), ("Glen Burnie", 39.16261, -76.62469)),
+)
+EASTBOUND24_TERMINALS = (*(site for sites in EASTBOUND24_SENDERS for site in sites),
+                         *EASTBOUND_TERMINALS[len(EASTBOUND24_SENDERS):])
+# PAIRS is sorted by server and gives each server nine clients.
+EASTBOUND24_PAIRS = tuple((index // 3, client + len(EASTBOUND24_TERMINALS) - len(EASTBOUND_TERMINALS))
+                          for index, (_, client) in enumerate(PAIRS))
+
 
 @dataclass(frozen=True)
 class Layout:
@@ -135,6 +154,7 @@ class Layout:
     default_offered_mbps: float = DEFAULT_OFFERED_MBPS
     path_count: int = PATH_COUNT
     isls_per_satellite: int = 4
+    replays_pairs: bool = False  # pairs[i] replaces PAIRS[i], so a seed keeps its downloads
 
     @property
     def route_pairs(self):
@@ -168,6 +188,8 @@ LAYOUTS = {
     "eastbound": Layout("eastbound", EASTBOUND_TERMINALS, "LeoWorkloadEastbound", PAIRS),
     "eastbound76": Layout("eastbound76", EASTBOUND76_TERMINALS, "LeoWorkloadEastbound76",
                           EASTBOUND76_PAIRS, default_offered_mbps=520),
+    "eastbound24": Layout("eastbound24", EASTBOUND24_TERMINALS, "LeoWorkloadEastbound24",
+                          EASTBOUND24_PAIRS, default_offered_mbps=670, replays_pairs=True),
 }
 LAYOUT_NAMES = tuple(LAYOUTS)
 

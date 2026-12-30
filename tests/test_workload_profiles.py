@@ -33,11 +33,9 @@ class SizeProfileTest(unittest.TestCase):
         self.assertEqual(set(flow.bytes for flow in drawn) - set(flows.size_profile().sizes), set())
 
     def test_poisson_arrivals_and_uniform_pairs_as_in_the_evaluation(self):
-        for name in ('eastbound', 'eastbound76'):
+        for name in ('eastbound', 'eastbound76', 'eastbound24'):
             layout = get_layout(name)
-            drawn = flows.generate_flows(10, 490, layout.default_offered_mbps, 1)
-            if layout.pairs != flows.PAIRS:
-                drawn = flows.assign_pairs(drawn, layout.pairs, 1)
+            drawn = workload.layout_flows(layout, 10, 490, layout.default_offered_mbps, 1)
             gaps = [later.start - earlier.start for earlier, later in zip(drawn, drawn[1:])]
             mean = sum(gaps) / len(gaps)
             # Exponential gaps have equal mean and standard deviation.
@@ -49,6 +47,26 @@ class SizeProfileTest(unittest.TestCase):
             chi2 = sum((counts[pair] - expected) ** 2 / expected for pair in layout.pairs)
             dof = len(layout.pairs) - 1
             self.assertLess(chi2, dof + 4 * (2 * dof) ** .5, name)
+
+
+class Eastbound24Test(unittest.TestCase):
+    def test_three_senders_replace_each_eastbound_sender(self):
+        old, new = get_layout('eastbound'), get_layout('eastbound24')
+        self.assertEqual((len(new.terminals), len(set(new.pairs)), new.path_count, new.isls_per_satellite), (48, 72, 5, 4))
+        self.assertEqual(len({name for name, _, _ in new.terminals}), 48)
+        self.assertEqual(set(Counter(server for server, _ in new.pairs).values()), {3})
+        # The route groups keep their order and orientation too.
+        self.assertEqual(new.route_pairs, new.pairs)
+        self.assertNotEqual((new.store, new.snapshot_set), (old.store, old.snapshot_set))
+
+    def test_downloads_match_eastbound_except_for_the_sender(self):
+        old, new = get_layout('eastbound'), get_layout('eastbound24')
+        for profile, seed in (('spacegen-web', 1), ('spacegen-web', 2), ('web-search', 1)):
+            before, after = (workload.layout_flows(layout, 10, 490, 670, seed, profile) for layout in (old, new))
+            self.assertEqual(before, flows.generate_flows(10, 490, 670, seed, profile))
+            for first, second in zip(before, after, strict=True):
+                self.assertEqual((first.id, first.start, first.bytes, old.terminals[first.client], first.server),
+                                 (second.id, second.start, second.bytes, new.terminals[second.client], second.server // 3))
 
 
 class PortReuseConfigTest(unittest.TestCase):

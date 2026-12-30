@@ -103,3 +103,10 @@ def assign_pairs(flows, pairs, workload_seed):
         server, client = rng.choice(pairs)
         assigned.append(flow._replace(server=server, client=client))
     return assigned
+
+
+def replay_pairs(flows, pairs):
+    """Move each download from its original pair to the pair in the same position."""
+    moved = dict(zip(PAIRS, pairs, strict=True))
+    return [flow._replace(server=server, client=client)
+            for flow in flows for server, client in (moved[flow.server, flow.client],)]

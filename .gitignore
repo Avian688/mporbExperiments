@@ -10,6 +10,7 @@ simulations/experiments/evaluation/
 simulations/experiments/evaluationWorkload/
 simulations/experiments/experimentWorkload/eastbound/results/
 simulations/experiments/experimentWorkload/eastbound76/results/
+simulations/experiments/experimentWorkload/eastbound24/results/
 simulations/experiments/*/csvs/
 simulations/experiments/experimentLeo/matrix.json
 simulations/experiments/experimentLeoLoadBalance/*.ini

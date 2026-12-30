@@ -8,7 +8,7 @@
 | [Mechanism experiments](#mechanism-experiments) | Short runs that switch off one OmegaPlus mechanism at a time: startup (M0), startup and reclaim (M1), Delta (M2 and M2rtt), and Alpha and starter counting (M3). |
 | [Finite-download evaluation](#mporb-workload-evaluation) | Runs Experiments 1–5 by default with SpaceGEN Web object sizes and seeded arrivals to measure transfer completion time, goodput and fairness under finite demand. |
 | [LEO path availability](#leo-path-availability) | Measures how often 300 terminal pairs have 1–10 core edge-disjoint paths, and the propagation RTT overhead of those paths. Models and simulates how 18 Americas–Europe pairs share links. |
-| [LEO workload](#experimentworkload) | Evaluates finite downloads with SpaceGEN Web sizes over the moving constellation. Includes the original `legacy` layout and two eastbound layouts with 72 and 76 pairs. |
+| [LEO workload](#experimentworkload) | Evaluates finite downloads with SpaceGEN Web sizes over the moving constellation. Includes the original `legacy` layout and three eastbound layouts with 72, 72 and 76 pairs. |
 | [ExperimentLeo](simulations/experiments/experimentLeo/README.md) | Five persistent US–UK downloads on the constellation for 300 s. Compares controllers and subflow counts using saved routes. |
 | [ExperimentLeoLoadBalance](simulations/experiments/experimentLeoLoadBalance/README.md) | Replays 70 s of the same five-pair scenario to measure goodput and connection fairness during changing contention. |
 | [ExperimentLeoLoadBalanceBackground](simulations/experiments/experimentLeoLoadBalanceBackground/README.md) | Two New York–London connections share core paths. Five single-subflow background connections load A's private path at 20–40 s and B's at 60–80 s. |
@@ -1331,6 +1331,25 @@ sort completed downloads over 1 MB through 10 MB by increasing goodput for
 one workload seed per load. New runs store their exact sorted rates. Older
 aggregates show only the ranks available from their saved percentiles, and
 diagnostic outcome CSVs can provide exact ranks.
+
+The `eastbound24` layout replaces each `eastbound` server with three nearby
+towns, each serving three of its nine clients. The 72 pairs keep their order, so
+a seed replays the same download times, sizes and destinations as `eastbound` at
+the same load. At its default 670 Mb/s, each server offers 27.9 Mb/s on average
+instead of 83.75 Mb/s. Generate its routes from the `eastbound` primary routes,
+compare the two layouts, then run both at the same load.
+
+```bash
+python3 saveWorkloadRoutes.py --layout eastbound24 --primary-store ../../experiments/experimentWorkload/eastbound/results/routes && \
+python3 compareWorkloadRoutes.py && \
+python3 runExperimentWorkload.py --layout eastbound --offered-mbps 670 --cores 25 && \
+python3 runExperimentWorkload.py --layout eastbound24 --cores 25
+```
+
+`compareWorkloadRoutes.py` runs no traffic. It reports sender uplink load from
+the seeds' downloads, and route overlap from one saved snapshot per second. The
+link loads assume each pair splits an equal load over its first K paths.
+`--uplinks-only` needs no saved routes.
 
 For the 180 s pilot, use
 `python3 plotWorkloadByLoad.py --layout eastbound76 --profile web-search --diagnostic --ks 5`.

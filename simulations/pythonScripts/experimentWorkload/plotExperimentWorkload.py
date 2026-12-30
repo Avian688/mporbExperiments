@@ -283,7 +283,7 @@ def main():
                         help='Workload terminal layout (default: %(default)s)')
     parser.add_argument('--sim-time', type=float, default=DURATION)
     parser.add_argument('--offered-mbps', type=float,
-                        help='Expected offered payload in Mbps (default: 520 for eastbound76, otherwise 640)')
+                        help='Expected offered payload in Mbps (default: 520 for eastbound76, 670 for eastbound24, otherwise 640)')
     parser.add_argument('--profile', choices=PROFILES, default=DEFAULT_PROFILE,
                         help='Download sizes of the runs to plot (default: %(default)s)')
     parser.add_argument('--workload-seed', type=int,
