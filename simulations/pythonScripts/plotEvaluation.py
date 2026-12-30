@@ -7,9 +7,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from analyze import cdf_points
 from evaluation import PROTOCOLS, ROOT, SWEEP_LABELS, plotted
 from experiments import SIM_DIR
-from plotStyle import MARKERS, RTT_SIZE, errorbar, panel_figure, plot_style, save_figure, top_legend
+from plotStyle import CDF_SIZE, MARKERS, RTT_SIZE, errorbar, panel_figure, plot_style, save_figure, top_legend
 
 
 @dataclass
@@ -143,7 +144,7 @@ def settled_windows(spec, left, right):
 
 
 def allocation_error(rates, target):
-    return 100 * np.abs(rates - target).sum(axis=-1) / np.sum(target)
+    return 100 * np.abs(rates - target).sum(axis=-1) / np.sum(target, axis=-1)
 
 
 def correction(trace, connection, direction):
@@ -724,71 +725,101 @@ def load_report(root, spec):
                   events, event_subflows, aligned)
 
 
-def bandwidth_epochs(spec, trace):
-    starts = [dict(up=0, down=0, capacities=spec['capacities']), *spec['events']]
-    stops = [event['down'] for event in spec['events']] + [spec['duration']]
+def ideal_rates(spec):
+    """Max-min rates in each second. Outages count as zero capacity."""
+    ideal = np.empty((int(spec['duration']), len(spec['paths'])))
+    ideal[:] = max_min_allocation(spec['paths'], spec['capacities'])
+    for event in spec['events']:
+        target = max_min_allocation(spec['paths'], event['capacities'])
+        ideal[event['down']:] = target
+        ideal[event['down']] = target * (1 - (event['up'] - event['down']))
+    return ideal
+
+
+def bandwidth_epochs(spec, rates, ideal):
+    starts = [dict(down=0, up=0, capacities=spec['capacities']), *spec['events']]
+    stops = [event['down'] for event in spec['events']] + [len(rates)]
     for epoch, (event, stop) in enumerate(zip(starts, stops)):
-        capacity = event['capacities'][0]
-        left = event['up'] + 5 if epoch else 10
-        right = min(stop, left + 5)
-        row = dict(epoch=epoch, down_s=event['down'], up_s=event['up'], next_down_s=stop,
-                   value=capacity, link_1_capacity_mbps=capacity, controller=spec['controller'], trial=spec['trial'],
-                   config=spec['config'])
-        if right - left >= 1:
-            rates = window_average(trace, trace.apps, left, right)
-            second_rates = [window_average(trace, trace.apps, left + offset, left + offset + 1)
-                            for offset in range(math.floor(right - left + 1e-9))]
-            jain, ratio, r_fair = fairness(np.asarray(second_rates))
-            wire = window_average(trace, trace.links, left, right)
-            row.update(measure_start_s=left, measure_end_s=right, a_mbps=rates[0], b_mbps=rates[1],
-                       c_mbps=rates[2], aggregate_mbps=rates.sum(),
-                       a_rank2_mbps=window_average(trace, trace.ranks[0, 2]['rx_mbps'], left, right),
-                       core_util_pct=100 * wire.sum() / sum(event['capacities']),
-                       mean_second_jain=finite_mean(jain), mean_second_ratio=finite_mean(ratio),
-                       mean_second_r_fair=finite_mean(r_fair),
-                       allocation_error_pct=allocation_error(rates, np.full(3, (capacity + 200) / 3)))
-            for link, (rate, limit) in enumerate(zip(wire, event['capacities']), 1):
-                row[f'link_{link}_wire_mbps'] = rate
-                row[f'link_{link}_util_pct'] = 100 * rate / limit
-            for (connection, rank), fields in trace.ranks.items():
-                row[f'connection_{connection}_rank_{rank}_mbps'] = window_average(trace, fields['rx_mbps'], left, right)
+        seconds = slice(event['down'], stop)
+        row = dict(config=spec['config'], controller=spec['controller'], trial=spec['trial'], epoch=epoch,
+                   down_s=event['down'], up_s=event['up'], next_down_s=stop)
+        row.update({f'link_{link}_capacity_mbps': rate for link, rate in enumerate(event['capacities'], 1)})
+        for c, name in enumerate('abc'):
+            row[f'{name}_mbps'] = rates[seconds, c].mean()
+            row[f'{name}_ideal_mbps'] = ideal[seconds, c].mean()
+        row['allocation_error_pct'] = allocation_error(rates[seconds], ideal[seconds]).mean()
         yield row
 
 
+def dynamic_summary(spec, rates, ideal):
+    """One value per run for each CDF, averaged over the seconds after the warm-up."""
+    seconds = slice(10, int(spec['duration'] - 1))
+    rates, ideal = rates[seconds], ideal[seconds]
+    return dict(config=spec['config'], controller=spec['controller'], trial=spec['trial'],
+                aggregate_mbps=rates.sum(axis=1).mean(), optimal_mbps=ideal.sum(axis=1).mean(),
+                allocation_error_pct=allocation_error(rates, ideal).mean(),
+                allocation_r_fair=finite_mean(fairness(rates / ideal)[2]))
+
+
+def dynamic_cdf(plt, output, runs, metric, xlabel, filename):
+    from matplotlib.lines import Line2D
+
+    fig = plt.figure(figsize=CDF_SIZE)
+    ax = fig.add_axes([.16, .28, .82, .57])
+    handles = []
+    for controller, (_, _, label, colour) in PROTOCOLS.items():
+        values = [row[metric] for row in runs if row['controller'] == controller]
+        x, y = cdf_points(1 - value if metric == 'allocation_r_fair' else value for value in values)
+        if len(x):
+            ax.step(x, y, where='post', color=colour)
+            handles.append(Line2D([], [], color=colour, label=label))
+    if metric == 'aggregate_mbps':
+        x, y = cdf_points({row['trial']: row['optimal_mbps'] for row in runs}.values())
+        ax.step(x, y, where='post', color='black')
+        handles.append(Line2D([], [], color='black', label='Optimal'))
+    top_legend(ax, handles)
+    ax.set(xlabel=xlabel, ylabel='% of Trials', ylim=(0, 105), yticks=[0, 50, 100])
+    save_pdf(plt, fig, output / filename)
+
+
+def dynamic_example(plt, output, examples, ideal, changes):
+    """Goodput of each connection against its ideal rate in the first run."""
+    left, right = (60, 90) if len(ideal) >= 90 else (0, len(ideal))
+    seconds = np.arange(left, right + 1)
+    fig, axes = panel_figure(plt, 3, row_gap=.2, sharex=True)
+    for c, ax in enumerate(axes.flat):
+        for controller, rates in examples.items():
+            _, _, label, colour = PROTOCOLS[controller]
+            ax.plot(seconds[:-1] + .5, rates[left:right, c], color=colour, linewidth=.75, label=label)
+        ax.stairs(ideal[left:right, c], seconds, baseline=None, color='black', linestyle='--', linewidth=.75,
+                  label='Ideal')
+        for change in changes:
+            ax.axvline(change, color='0.4', linestyle=':', linewidth=.5)
+        ax.set(xlabel='Time (s)', ylabel=f'{"ABC"[c]} (Mbps)', xlim=(left, right), ylim=(0, None))
+        ax.label_outer()
+    top_legend(axes)
+    save_pdf(plt, fig, output / 'goodput_example')
+
+
 def plot_dynamic_bandwidth(plt, output, root, specs, shown):
-    rows = []
-    per_trial = defaultdict(list)
-    timelines = defaultdict(list)
+    runs, epochs, examples = [], [], {}
     for spec in specs:
-        trace = read_run(root, spec)
-        for row in bandwidth_epochs(spec, trace):
-            rows.append(row)
-            if 'measure_start_s' in row:
-                per_trial[row['controller'], row['value'], row['trial']].append(row)
-        timelines[spec['controller']].append(one_second_rates(trace))
-    write_csv(output / 'bandwidth_epochs.csv', rows)
-    groups = defaultdict(list)
-    panels = (*CURVES['1'], ('aggregate_mbps', GOODPUT_LABEL), ('allocation_error_pct', ALLOCATION_ERROR_LABEL))
-    for (controller, capacity, trial), epochs in per_trial.items():
-        summary = {metric: finite_mean([epoch[metric] for epoch in epochs]) for metric, _ in panels}
-        groups[controller, capacity].append(dict(summary, controller=controller, value=capacity, trial=trial))
-    write_csv(output / 'runs.csv', [row for trials in groups.values() for row in trials])
-    groups = {key: trials for key, trials in groups.items() if key[0] in shown}
-    references = [dict(value=capacity, ideal=[(capacity + 200) / 3] * 3)
-                  for capacity in sorted({capacity for _, capacity in groups})]
-    series = {}
-    for controller, trials in timelines.items():
-        if controller not in shown:
-            continue
-        rates = finite_mean(trials)
-        series[controller] = np.arange(len(rates)) + .5, dict(a_mbps=rates[:, 0], aggregate_mbps=rates.sum(axis=1))
-    duration = specs[0]['duration']
-    changes = [('x', event['down'], None) for event in specs[0]['events']]
+        rates, ideal = one_second_rates(read_run(root, spec)), ideal_rates(spec)
+        runs.append(dynamic_summary(spec, rates, ideal))
+        epochs.extend(bandwidth_epochs(spec, rates, ideal))
+        if spec['trial'] == specs[0]['trial'] and spec['controller'] in shown:
+            examples[spec['controller']] = rates
+    write_csv(output / 'runs.csv', runs)
+    write_csv(output / 'bandwidth_epochs.csv', epochs)
+    runs = [row for row in runs if row['controller'] in shown]
+    with plot_style(cdf=True):
+        dynamic_cdf(plt, output, runs, 'aggregate_mbps', 'Average Goodput (Mbps)', 'goodput_cdf')
+        dynamic_cdf(plt, output, runs, 'allocation_error_pct', r'Average gap from ideal rates ($\%$)',
+                    'allocation_gap_cdf')
+        dynamic_cdf(plt, output, runs, 'allocation_r_fair', f'Normalised {R_FAIR_LABEL}', 'r_fair_cdf')
     with plot_style():
-        sweep_plot(plt, output, '1', groups, references, panels=panels)
-        trace_panels(plt, output, (CONNECTION_CURVES[0], ('aggregate_mbps', GOODPUT_LABEL)),
-                     series, 'bandwidth_change', (0, duration), 'Time (s)',
-                     {'a_mbps': changes, 'aggregate_mbps': changes})
+        dynamic_example(plt, output, examples, ideal_rates(specs[0]),
+                        [event['down'] for event in specs[0]['events']])
 
 
 def plot_pareto(plt, output, reports, shown):

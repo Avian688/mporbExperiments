@@ -47,12 +47,61 @@ class EvaluationTests(unittest.TestCase):
                 self.assertEqual(per_case.setdefault(key, inputs), inputs)
                 if handover:
                     events = [(event['down'], event['up']) for event in spec['events']]
-                    self.assertEqual([down for down, _ in events], list(range(15, 300, 15)))
+                    interval = 5 if variant == 'dynamic' else 15
+                    self.assertEqual([down for down, _ in events], list(range(interval, 300, interval)))
                     self.assertTrue(all(.045 <= round(up - down, 3) <= .120 for down, up in events))
-                    self.assertEqual(timings.setdefault(spec['trial'], events), events)
+                    self.assertEqual(timings.setdefault((interval, spec['trial']), events), events)
                 else:
                     self.assertFalse(spec['events'])
         self.assertEqual(total, 1455)
+
+    def test_dynamic_links_change_at_random_every_five_seconds(self):
+        args = SimpleNamespace(values=None, trials=None, duration=300, protocols=None)
+        matrix = runEvaluation.build_matrix(args, '1', 'dynamic', True)
+        self.assertEqual(len(matrix), 300)
+        self.assertEqual(len(runEvaluation.build_matrix(args, '1', 'static', True)), 150)
+        schedules = {}
+        for spec in matrix:
+            capacities = [spec['capacities'], *(event['capacities'] for event in spec['events'])]
+            self.assertEqual(schedules.setdefault(spec['trial'], capacities), capacities)
+            self.assertEqual({tuple(map(tuple, event['paths'])) for event in spec['events']}, {((0, 1), (1, 2), (1, 2))})
+        for link in range(3):
+            drawn = [rates[link] for capacities in schedules.values() for rates in capacities]
+            self.assertEqual((min(drawn), max(drawn)), (20, 100))
+        self.assertEqual(len({str(capacities) for capacities in schedules.values()}), 50)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'schedule.xml'
+            evaluation.write_routes(path, matrix[0])
+            connects = ET.parse(path).findall('.//connect')
+            self.assertEqual([node.find("param[@name='datarate']").attrib['value'] for node in connects[:6:2]],
+                             [f'{rate}Mbps' for rate in matrix[0]['events'][0]['capacities']])
+
+    def test_workload_dynamic_variant_keeps_the_link_1_cycle(self):
+        args = SimpleNamespace(values=None, trials=1, duration=61, protocols=None)
+        spec = runEvaluation.build_matrix(args, '1', 'dynamic', True, workload=True)[0]
+        self.assertEqual((spec['value'], spec['capacities']), (20, [20, 100, 100]))
+        self.assertEqual([(event['down'], event['capacities'][0]) for event in spec['events']],
+                         [(15, 40), (30, 60), (45, 80), (60, 100)])
+
+    def test_dynamic_run_is_measured_against_the_ideal_of_each_second(self):
+        import numpy as np
+        import plotEvaluation as plots
+
+        spec = dict(config='case', controller='OmegaPlus', trial=1, duration=20, capacities=[100, 40, 40],
+                    paths=[[0, 1], [1, 2], [1, 2]], events=[dict(down=15, up=15.1, capacities=[20, 100, 60])])
+        ideal = plots.ideal_rates(spec)
+        np.testing.assert_allclose(ideal[14], [100, 40, 40])
+        np.testing.assert_allclose(ideal[15], [54, 54, 54])
+        np.testing.assert_allclose(ideal[16], [60, 60, 60])
+        summary = plots.dynamic_summary(spec, .9 * ideal, ideal)
+        self.assertAlmostEqual(summary['allocation_error_pct'], 10)
+        self.assertAlmostEqual(summary['allocation_r_fair'], 0)
+        self.assertAlmostEqual(summary['aggregate_mbps'], .9 * summary['optimal_mbps'])
+        equal = np.full_like(ideal, 60)
+        self.assertGreater(plots.dynamic_summary(spec, equal, ideal)['allocation_r_fair'], 0)
+        first, second = plots.bandwidth_epochs(spec, equal, ideal)
+        self.assertAlmostEqual(first['allocation_error_pct'], 100 * 80 / 180)
+        self.assertEqual(second['link_2_capacity_mbps'], 100)
 
     def test_mporb_runs_use_omega_plus_and_earlier_omega_is_opt_in(self):
         args = SimpleNamespace(values=(20,), trials=1, duration=300, protocols=None)

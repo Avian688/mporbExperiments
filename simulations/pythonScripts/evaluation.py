@@ -53,8 +53,10 @@ PARETO_JOIN = 30
 PARETO_ROUTES = 'pareto_routes.xml'
 DURATION = 300
 TRIALS = 5
+DYNAMIC_TRIALS = 50
 RELEASE = 60
 HANDOVER_INTERVAL = 15
+DYNAMIC_HANDOVER_INTERVAL = 5
 RTTS = tuple(range(20, 201, 20))
 LINK_RATES = (20, 40, 60, 80, 100)
 SWEEPS = {'A': (*LINK_RATES[:-1], 95), 'B': LINK_RATES, '1': LINK_RATES,
@@ -87,6 +89,10 @@ def fair_rates(k):
     return (a, (100 * k - a) / 2, (100 * k - a) / 2)
 
 
+def random_capacities(rng):
+    return [rng.randint(min(LINK_RATES), max(LINK_RATES)) for _ in range(3)]
+
+
 def sharing_paths(variant, connections, epoch, rng, previous=None):
     if variant == 'deterministic':
         # Rotate the connection with exclusive use of Link 1. All share Link 2.
@@ -99,17 +105,22 @@ def sharing_paths(variant, connections, epoch, rng, previous=None):
             return candidate
 
 
-def scenario(experiment, value, trial, duration=DURATION, *, variant=None, handover=None):
+def scenario(experiment, value, trial, duration=DURATION, *, variant=None, handover=None, workload=False):
     # Independent streams keep route/outage draws distinct from start-time variation.
     starts_rng = random.Random(7999 + trial)
     routes_rng = random.Random(20_000 + trial)
     handover_rng = random.Random(30_000 + trial)
+    capacities_rng = random.Random(40_000 + trial)
+    # The workload suite keeps the dynamic variant that cycles link 1 through LINK_RATES.
+    random_links = experiment == '1' and variant == 'dynamic' and not workload
     if handover is None:
         handover = uses_handover(experiment)
     access_mbps = []
     ideal = None
     if experiment == 'A':
         capacities, paths = [100, 100], [[0, 1]]
+    elif random_links:
+        capacities, paths = random_capacities(capacities_rng), [[0, 1], [1, 2], [1, 2]]
     elif experiment in ('1', 'B'):
         capacities, paths = [value, 100, 100], [[0, 1], [1, 2], [1, 2]]
         ideal = [(value + 200) / 3] * 3
@@ -141,14 +152,17 @@ def scenario(experiment, value, trial, duration=DURATION, *, variant=None, hando
         rtts.append([50])
 
     events = []
-    scheduled = range(HANDOVER_INTERVAL, math.ceil(duration), HANDOVER_INTERVAL) if handover or experiment == '4' else ()
+    interval = DYNAMIC_HANDOVER_INTERVAL if random_links else HANDOVER_INTERVAL
+    scheduled = range(interval, math.ceil(duration), interval) if handover or experiment == '4' else ()
     previous = paths
     for epoch, time in enumerate(scheduled, 1):
         outage = handover_rng.randint(45, 120) / 1000 if handover else 0
         if experiment == '4':
             previous = sharing_paths(variant, value, epoch, routes_rng, previous)
         events.append(dict(down=time, up=round(time + outage, 6), paths=previous))
-        if experiment == '1' and variant == 'dynamic':
+        if random_links:
+            events[-1]['capacities'] = random_capacities(capacities_rng)
+        elif experiment == '1' and variant == 'dynamic':
             capacity = LINK_RATES[(LINK_RATES.index(value) + epoch) % len(LINK_RATES)]
             events[-1]['capacities'] = [capacity, 100, 100]
 

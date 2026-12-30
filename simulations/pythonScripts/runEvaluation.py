@@ -9,7 +9,7 @@ import os
 import signal
 
 from evaluation import (
-    DURATION, EARLIER_PROTOCOLS, LINK_RATES, MAIN, MECHANISMS, NED, PARETO_JOIN, PARETO_NED, PARETO_PROTOCOLS,
+    DURATION, DYNAMIC_TRIALS, EARLIER_PROTOCOLS, LINK_RATES, MAIN, MECHANISMS, NED, PARETO_JOIN, PARETO_NED, PARETO_PROTOCOLS,
     PARETO_ROUTES, PROTOCOLS, ROOT, SWEEPS, TRIALS, VARIANTS,
     base_config, case_name, config_lines, directory, generate, scenario, uses_handover,
 )
@@ -18,12 +18,16 @@ from runExperiments import PROJECTS, SAMPLES_DIR, SIM_DIR, libraries, logged, pa
 CONTROLLER_PROJECTS = {'LeoCCUncoupled': ('leocc',), 'SaTCPUncoupled': ('os3', 'leosatellites', 'satcp')}
 
 
-def build_matrix(args, experiment, variant, handover, *, protocols=None):
+def build_matrix(args, experiment, variant, handover, *, protocols=None, workload=False):
     if protocols is None:
         protocols = PARETO_PROTOCOLS if experiment == '6' else MECHANISMS.get(experiment, MAIN)
         if args.protocols:
             protocols = (*protocols, *(name for name in EARLIER_PROTOCOLS if name in args.protocols))
-    if variant == 'dynamic':
+    trials = args.trials or TRIALS
+    if variant == 'dynamic' and not workload:
+        values = ('Random',)
+        trials = args.trials or DYNAMIC_TRIALS
+    elif variant == 'dynamic':
         values = LINK_RATES[:1]
     else:
         values = (3,) if variant == 'deterministic' else SWEEPS[experiment]
@@ -31,8 +35,9 @@ def build_matrix(args, experiment, variant, handover, *, protocols=None):
     for value in values:
         if args.values and value not in args.values and variant != 'dynamic':
             continue
-        for trial in range(1, args.trials + 1):
-            spec = scenario(experiment, value, trial, args.duration, variant=variant, handover=handover)
+        for trial in range(1, trials + 1):
+            spec = scenario(experiment, value, trial, args.duration, variant=variant, handover=handover,
+                            workload=workload)
             for controller in protocols:
                 if args.protocols and controller not in args.protocols:
                     continue
@@ -144,8 +149,9 @@ def main():
                         help='Select named configurations of Experiments 1, 3 or 4')
     parser.add_argument('--experiment4-handover', choices=('on', 'off', 'both'), default='on',
                         help='Run Experiment 4 with outages, with clean route changes, or both (default: on)')
-    parser.add_argument('--values', nargs='+', type=int, help='Limit sweep points (the dynamic schedule always uses all rates)')
-    parser.add_argument('--trials', type=int, default=TRIALS)
+    parser.add_argument('--values', nargs='+', type=int, help='Limit sweep points (dynamic Experiment 1 has none)')
+    parser.add_argument('--trials', type=int,
+                        help=f'Runs per point (default: {TRIALS}, or {DYNAMIC_TRIALS} for dynamic Experiment 1)')
     parser.add_argument('--cores', type=int, default=1)
     parser.add_argument('--duration', type=float, default=DURATION)
     parser.add_argument('--timeout', type=float, default=7200, help='Wall-clock seconds per simulation')
@@ -156,7 +162,7 @@ def main():
     args = parser.parse_args()
     if args.legacy_results and args.step != 'plot':
         parser.error('--legacy-results requires --step plot')
-    if args.trials < 1 or args.cores < 1 or not math.isfinite(args.duration) or args.duration <= 2:
+    if (args.trials is not None and args.trials < 1) or args.cores < 1 or not math.isfinite(args.duration) or args.duration <= 2:
         parser.error('Use positive trials and cores and a duration above 2 s')
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('Use a finite positive timeout')

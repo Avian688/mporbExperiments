@@ -272,7 +272,7 @@ def main():
                    if args.stall_diagnostics is not None else None)
 
     protocols = BOOST_ABLATION if args.boost_ablation else None
-    matrix = {mode: build_matrix(args, *mode, protocols=protocols) for mode in selected_modes(args)}
+    matrix = {mode: build_matrix(args, *mode, protocols=protocols, workload=True) for mode in selected_modes(args)}
     matrix = {mode: specs for mode, specs in matrix.items() if specs}
     if not matrix:
         parser.error('No matching experiment configurations')

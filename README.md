@@ -862,7 +862,7 @@ uses fixed-rate UDP to control the competing load. See [Peng et al., §V-B](http
 
 | Test | Sweep | Main measurements |
 | --- | --- | --- |
-| 1 | **Asymmetric load balancing.** A uses links 1/2, B and C use 2/3. The static variant fixes link 1 at one rate per run. The dynamic variant cycles link 1 through 20, 40, 60, 80 and 100 Mb/s as forwarding resumes after each handover. | Connection goodput against max-min, per-rank throughput, fairness and utilisation. Dynamic results also show the goodput time series. |
+| 1 | **Asymmetric load balancing.** A uses links 1/2, B and C use 2/3. The static variant fixes link 1 at one rate per run. The dynamic variant gives all three links new random rates of 20–100 Mb/s after a handover every 5 s, over 50 runs. | Connection goodput against max-min, per-rank throughput, fairness and utilisation. Dynamic results are CDFs over runs of goodput, gap from the ideal rates and `1 − R_fair`. |
 | 2 | **Heterogeneous subflow counts.** A stays on link 1 and B/C each use K=1–5 links. | Per-connection goodput against feasible max-min and fairness relative to that allocation. |
 | 3 | **RTT heterogeneity.** Inter-connection uses A=(20,20), B=(R,R). Intra-connection uses A=B=(20,R), with the long ranks on the same link. R sweeps 20–200 ms. | Goodput ratio, aggregate goodput, per-rank throughput and measured RTT, and utilisation. |
 | 4 | **Dynamic bottleneck sharing.** Every 15 s, route changes rotate exclusive use of link 1 among three connections, or redraw routes for 3, 5, 10, 15 or 20 connections. | Traffic redistribution and fairness around each change, including convergence and per-link utilisation. |
@@ -874,7 +874,7 @@ uncoupled LeoCC and uncoupled SaTCP. MPOrb runs `OmegaPlus`. Each benchmark
 uses one controller throughout each run and the same `defaultCwnd` scheduler
 for every controller. Starts are staggered within 1–2 s and matched across
 controllers along with routes and outages. The default is five trials per
-point and 300 s per run. Experiments A, B and 1–5 account for 1,410 runs,
+point, or 50 for dynamic Experiment 1, and 300 s per run. Experiments A, B and 1–5 account for 1,680 runs,
 including both routing sequences in Experiment 4. The R=20 ms point serves
 as the equal-RTT control in each RTT configuration.
 
@@ -906,7 +906,7 @@ python3 runEvaluation.py --experiments 6 --cores 25
 
 In Experiments 1–5, both directions of all core bottlenecks disconnect
 every 15 s for 45–120 ms, using the outage range in OrbCC's responsiveness
-experiment. The outage length is matched across controllers by trial. In
+experiment. Dynamic Experiment 1 also uses that experiment's 5 s interval. The outage length is matched across controllers by trial. In
 Experiment 4, routes change once the links return. In the clean version,
 routes change at the start of the corresponding 15 s interval while the
 old paths can still deliver in-flight packets. This controlled model uses
@@ -921,9 +921,9 @@ same scenario XML that disconnects and reconnects the bottlenecks. It uses
 the single-path defaults of 500 ms report lead time and a 1.3 s freeze.
 
 Core queues hold one BDP at the link rate and the mean configured base RTT of
-the run, using a common 1,200-byte MSS. Dynamic Experiment 1 keeps the link
-1 queue at one BDP of 100 Mb/s throughout the sweep to keep the packet limit
-fixed across handovers. Access links run at 10 Gb/s except for A's shared link
+the run, using a common 1,200-byte MSS. Dynamic Experiment 1 keeps
+every core queue at one BDP of 100 Mb/s to keep the packet limit fixed across
+handovers. Access links run at 10 Gb/s except for A's shared link
 in Experiment 5, which has a one-BDP queue with LeoCC probe priority in LeoCC runs.
 That access queue provides no PINT feedback. The experiment therefore checks
 whether the controller leaves core capacity unused when A is access-limited.
@@ -940,10 +940,20 @@ observed U and boost records to establish whether the underutilisation gate
 was reached after release.
 
 Experiments B and 1 use a per-connection max-min target of `(x+200)/3` Mb/s
-for link-1 capacity `x`. The dynamic variant measures 10–15 s in the first
-epoch and 5–10 s after reconnection in subsequent epochs. It groups those
-windows by link-1 capacity and averages repeated epochs within each trial.
-`bandwidth_epochs.csv` records the applied rates, event times and measurements.
+for link-1 capacity `x`. The dynamic variant compares each second of goodput
+with the max-min rates for the link capacities at that time, counting outages
+as zero capacity. It averages these from 10 s to the last second, giving one
+value per run for each CDF:
+
+* `goodput_cdf.pdf` shows total goodput, with the mean total capacity as optimal.
+* `allocation_gap_cdf.pdf` shows the gap from the ideal rates, `Σ|rate − ideal| / Σ ideal`.
+* `r_fair_cdf.pdf` shows `1 − R_fair`, with each rate divided by its ideal rate first.
+
+`goodput_example.pdf` shows 60–90 s of the first run against the ideal rates.
+`runs.csv` holds the values behind the CDFs, and `bandwidth_epochs.csv` the
+capacities, goodput and ideal rates between handovers. The workload suite keeps
+its own dynamic variant, which cycles link 1 through 20–100 Mb/s every 15 s.
+
 For Experiment 2, the feasible A, B and C reference is
 `(100/3,100/3,100/3)`, `(200/3,200/3,200/3)`, `(100,100,100)`,
 `(100,150,150)`, and `(100,200,200)` as K increases from 1 to 5.
