@@ -55,9 +55,3 @@ network EvaluationWorkloadHandshake extends EvaluationWorkloadDumbbell
     submodules:
         diagnosticRecorder: EvaluationWorkloadDiagnostics;
 }
-
-network EvaluationWorkloadPareto extends EvaluationPareto
-{
-    submodules:
-        workloadMetrics: EvaluationWorkloadMetrics;
-}

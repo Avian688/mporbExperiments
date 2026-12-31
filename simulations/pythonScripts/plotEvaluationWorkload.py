@@ -179,16 +179,7 @@ def summarize(root, spec, *, table_trials=None, fairness=None):
             utilisation=100 * (links[measuring].sum() * 8e-6) / capacity if capacity > 0 else np.nan,
             offered=summary['flows'], completed=summary['completed'],
         ))
-    traces = {}
-    if spec['experiment'] == '6':
-        blue = spec['value']
-        red_added = sum(fields[f'pair_{pair}_rank_2_rx_bytes'] for pair in range(blue, spec['foreground']))
-        traces = {'blue_goodput': apps[:, :blue].sum(axis=1), 'red_goodput': apps[:, blue:].sum(axis=1),
-                  'red_added_path': red_added}
-    # The comparative Experiment 6 time series use a common horizon across trials.
-    plotted = ends <= spec['duration'] if spec.get('drain_downloads') else np.ones(len(ends), dtype=bool)
-    edges = np.r_[starts[plotted], ends[plotted][-1]]
-    return summary, fct, edges, {key: values[plotted] * 8e-6 / widths[plotted] for key, values in traces.items()}
+    return summary, fct
 
 
 def sweep_plot(plt, output, rows, metric, xlabel, ylabel, *, show_trial_spread=False):
@@ -390,12 +381,11 @@ def plot(root, output, configs, *, baseline_root=None, fairness_only=False):
     # Every controller reaches the CSVs and paired comparisons; only plotted controllers reach figures and tables.
     shown = set(plotted((spec['controller'] for _, spec in cases), output))
     summaries, fcts = [], []
-    series = defaultdict(list)
     _, first = cases[0]
     experiment = first['experiment']
     table_trials = defaultdict(list) if experiment in ('1', '2') else None
     study = FairnessStudy() if table_trials is not None else None
-    xlabel = SWEEP_LABELS.get(experiment, 'Connections per group')
+    xlabel = SWEEP_LABELS[experiment]
     if first['variant'] == 'dynamic':
         xlabel = 'Initial link 1 capacity (Mbps)'
     for source, spec in cases:
@@ -404,13 +394,10 @@ def plot(root, output, configs, *, baseline_root=None, fairness_only=False):
             if visible:
                 study.add(spec, *read_bins(source, spec))
             continue
-        summary, fct, edges, traces = summarize(source, spec, table_trials=table_trials if visible else None,
-                                                fairness=study if visible else None)
+        summary, fct = summarize(source, spec, table_trials=table_trials if visible else None,
+                                 fairness=study if visible else None)
         summaries.append(summary)
         fcts.extend(fct)
-        for metric, values in traces.items():
-            if visible:
-                series[metric, spec['controller']].append(values)
     if study is not None and shown:
         with plot_style():
             study.export(plt, output, first, xlabel, required=fairness_only)
@@ -446,17 +433,4 @@ def plot(root, output, configs, *, baseline_root=None, fairness_only=False):
             if rows:
                 sweep_plot(plt, output / f'fct_median_{band}', rows, 'median_ms', xlabel, 'Median FCT (ms)')
                 sweep_plot(plt, output / f'fct_p95_{band}', rows, 'p95_ms', xlabel, 'P95 FCT (ms)')
-        for metric, ylabel in (('blue_goodput', 'Blue goodput (Mbps)'), ('red_goodput', 'Red goodput (Mbps)'),
-                               ('red_added_path', r'Red $X \to T$ TCP payload (Mbps)')):
-            if not any(key == metric for key, _ in series):
-                continue
-            fig, ax = plt.subplots(figsize=RTT_SIZE)
-            for (key, controller), samples in series.items():
-                if key == metric:
-                    label, color = PROTOCOLS[controller][2:]
-                    ax.stairs(finite_mean(samples), edges, baseline=None, color=color, linewidth=.75, label=label)
-            ax.axvline(first['join'], color='0.4', linestyle=':', linewidth=.75, label='Red adds second path')
-            ax.set(xlabel='Time (s)', ylabel=ylabel, xlim=(0, edges[-1]), ylim=(0, None))
-            top_legend(ax)
-            save_pdf(plt, fig, output / metric)
     print(f'Workload plots and summaries: {output}', flush=True)

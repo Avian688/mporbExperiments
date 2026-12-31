@@ -38,7 +38,6 @@ class EvaluationTests(unittest.TestCase):
         for experiment, variant, handover in runEvaluation.selected_modes(args):
             self.assertEqual(handover, experiment in ('1', '2', '3', '4', '5'))
             matrix = runEvaluation.build_matrix(args, experiment, variant, handover)
-            self.assertEqual(any(spec['controller'] == 'OmegaNonEdgeDisjoint' for spec in matrix), experiment == '6')
             total += len(matrix)
             per_case = {}
             for spec in matrix:
@@ -53,7 +52,7 @@ class EvaluationTests(unittest.TestCase):
                     self.assertEqual(timings.setdefault((interval, spec['trial']), events), events)
                 else:
                     self.assertFalse(spec['events'])
-        self.assertEqual(total, 1455)
+        self.assertEqual(total, 1410)
 
     def test_dynamic_links_change_at_random_every_five_seconds(self):
         args = SimpleNamespace(values=None, trials=None, duration=300, protocols=None)
@@ -113,30 +112,6 @@ class EvaluationTests(unittest.TestCase):
         args.protocols = ['Omega', 'OmegaPlus']
         controllers = {spec['controller'] for spec in runEvaluation.build_matrix(args, '1', 'static', False)}
         self.assertEqual(controllers, {'Omega', 'OmegaPlus'})
-
-    def test_pareto_shared_route_and_paired_launch(self):
-        args = SimpleNamespace(values=None, trials=1, duration=150, protocols=None)
-        matrix = runEvaluation.build_matrix(args, '6', None, False)
-        self.assertEqual({spec['controller'] for spec in matrix}, set(evaluation.PARETO_PROTOCOLS))
-        reference = matrix[0]
-        self.assertEqual(reference['capacities'], [27, 36])
-        self.assertEqual(reference['bottleneck_routes'], [[[0], [1]]] * 4 + [[[1], [0, 1]]] * 4)
-        self.assertEqual(reference['join'], 30)
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            evaluation.generate(root, matrix)
-            routes = ET.parse(root / evaluation.PARETO_ROUTES).findall('route')
-            self.assertEqual(len(routes), 16)
-            self.assertEqual(routes[8].attrib['gateway'], 'left[1]>client[4]')
-            self.assertEqual(routes[9].attrib['gateway'], 'left[0]>client[4]')
-            self.assertEqual(routes[9].attrib['destination'], 'server[4]>redXExit')
-            for spec in matrix:
-                self.assertEqual(spec['starts'], reference['starts'])
-                lines = evaluation.config_lines(spec, spec['controller'])
-                for c, start in enumerate(reference['starts'][4:], 4):
-                    self.assertIn(f'*.client[{c}].tcp.conn-*.subflowStartTimes = "0s {30 - start:.6f}s"', lines)
-                self.assertEqual('**.tcp.tcpAlgorithmClass = "MpOrbOmegaNonEdgeDisjoint"' in lines,
-                                 spec['controller'] == 'OmegaNonEdgeDisjoint')
 
     def test_dynamic_assignments_are_paired_and_published_on_reconnect(self):
         for variant in evaluation.VARIANTS['4']:

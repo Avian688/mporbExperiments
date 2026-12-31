@@ -284,7 +284,7 @@ link, a path change, recovery, or `omegaStartupRounds` committed updates
 ## MPOrb workload evaluation
 
 Run Experiments 1–5 with **SpaceGEN Web** from `simulations/pythonScripts`
-after building the release libraries. Experiment 6 is opt-in via `--experiments 6`.
+after building the release libraries.
 
 ```sh
 python3 runEvaluationWorkload.py --cores 25
@@ -331,8 +331,7 @@ suite. In Experiment 5, A's two subflows share a constrained access link.
 At that link, both MPOrb controllers and uncoupled OrbCC use a standard
 `PintQueue` sized to one bandwidth-delay product. MPOrb still uses
 `MpOrbDeltaQueue` on the forward core links. The other controllers retain
-their usual queues. In Experiment 6, Red downloads still active at 30 s may
-open the serial path. New Red downloads can use both ranks from 30 s onwards.
+their usual queues.
 
 Inputs and results go under
 `simulations/experiments/evaluationWorkload/drain/poisson-uniform/web/`, with matching
@@ -460,7 +459,6 @@ with Omega. A negative short-flow p95 change means faster completions.
 Neither K nor link capacity changes the total offered rate. In Experiment 2
 each of A, B and C receives a third of the requests in expectation (28.33 Mbps
 each). Experiment 5 offers 42.5 Mbps per pair even when A has a 20 Mbps link.
-Experiment 6 offers 85 Mbps across eight pairs on 63 Mbps of core capacity.
 Independent random streams for times, pairs and sizes let every controller
 and every K replay the same requests for a given trial. Changing the number
 of pairs preserves the request times and sizes.
@@ -494,8 +492,7 @@ averages the per-trial means, and its bars show ±1 sample standard deviation
 when at least two trials have completed long downloads. Offered and completed
 counts are in `fct_by_size.csv`. The five default Web schedules contain 74
 requests over 10 MB per setting. Check completion counts because large
-requests can still be active at the cutoff. Experiment 6 also
-plots goodput by group and TCP payload on Red's added path over time.
+requests can still be active at the cutoff.
 
 Experiments 1 and 2 also produce `workload_summary_table.pdf` and
 `workload_breakdown_table.pdf`, with one page per selected sweep point. The
@@ -867,7 +864,6 @@ uses fixed-rate UDP to control the competing load. See [Peng et al., §V-B](http
 | 3 | **RTT heterogeneity.** Inter-connection uses A=(20,20), B=(R,R). Intra-connection uses A=B=(20,R), with the long ranks on the same link. R sweeps 20–200 ms. | Goodput ratio, aggregate goodput, per-rank throughput and measured RTT, and utilisation. |
 | 4 | **Dynamic bottleneck sharing.** Every 15 s, route changes rotate exclusive use of link 1 among three connections, or redraw routes for 3, 5, 10, 15 or 20 connections. | Traffic redistribution and fairness around each change, including convergence and per-link utilisation. |
 | 5 | **Shared access-link constraints.** A and B use both 100 Mb/s core links. A's two subflows share one 20–100 Mb/s sender access link. B's shared sender access link runs at 10 Gb/s. | A and B goodput against max-min, access and core utilisation, and whether B uses spare core capacity. |
-| 6 | **Overlapping paths.** Red adds a path through both bottlenecks at 30 s. Blue already uses one separate subflow on each. | Group and aggregate goodput, link utilisation and payload on Red's added path. See the [Pareto benchmark setup](#experiment-6--shared-bottleneck-pareto-benchmark). |
 
 Experiments 1–5 compare MPOrb, OLIA, BALIA, uncoupled OrbCC,
 uncoupled LeoCC and uncoupled SaTCP. MPOrb runs `OmegaPlus`. Each benchmark
@@ -877,30 +873,6 @@ controllers along with routes and outages. The default is five trials per
 point, or 50 for dynamic Experiment 1, and 300 s per run. Experiments A, B and 1–5 account for 1,680 runs,
 including both routing sequences in Experiment 4. The R=20 ms point serves
 as the equal-RTT control in each RTT configuration.
-
-### Experiment 6 — Shared-bottleneck Pareto benchmark
-
-This is the compact version of OLIA Scenario B from the old `mptcpExperiments`
-suite. The original testbed used 15 connections per group. See [Khalili et al.,
-§3.3, Figure 3](https://conferences.sigcomm.org/co-next/2012/eproceedings/conext/p1.pdf#page=4).
-Four Blue connections use separate subflows on X (27 Mb/s) and T (36 Mb/s).
-Four Red connections start on T and add a subflow through X followed by T at
-30 s. The added Red subflows consume capacity on both serial links while
-their original subflows still use T. The base RTT is 50 ms on every path.
-The links stay up throughout the run to isolate the effect of adding the
-subflow. All runs use `defaultCwnd` and matched staggered connection starts.
-
-Experiment 6 runs the six main controllers, Alpha, Delta and
-`OmegaNonEdgeDisjoint`. The shared-link variant is exclusive to this
-benchmark. Five trials give 45 runs at the suite default of 300 s.
-Outputs include Blue, Red and aggregate goodput, Red's added-path payload
-rate, utilisation on X and T, and `pareto_phases.csv` for before/after
-comparisons. The 63 Mb/s reference is the sum of the two capacities and
-serves as a wire-rate ceiling for aggregate application goodput.
-
-```sh
-python3 runEvaluation.py --experiments 6 --cores 25
-```
 
 ### Evaluation settings and analysis
 
@@ -965,8 +937,7 @@ and figures show `1 − R_fair`. All-idle bins are excluded from fairness.
 MPOrb (`OmegaPlus`) uses 10% Delta shuffling, a shuffle gate of `U > 0.90`
 and starter counting in every benchmark, Experiments A and B included, with the
 `defaultCwnd` scheduler. The earlier Omega, when requested, uses the same queue
-settings and a boost gate of `U < 0.95`. The shared-link variant in Experiment 6
-is built on the earlier Omega and uses these settings. In Experiments A and B,
+settings and a boost gate of `U < 0.95`. In Experiments A and B,
 Delta and the earlier Omega keep the historical 5% shuffle fraction and `0.75` gates.
 
 Inputs, results, logs and bulk-transfer figures for new runs use

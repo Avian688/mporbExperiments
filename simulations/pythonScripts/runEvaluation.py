@@ -9,8 +9,7 @@ import os
 import signal
 
 from evaluation import (
-    DURATION, DYNAMIC_TRIALS, EARLIER_PROTOCOLS, LINK_RATES, MAIN, MECHANISMS, NED, PARETO_JOIN, PARETO_NED, PARETO_PROTOCOLS,
-    PARETO_ROUTES, PROTOCOLS, ROOT, SWEEPS, TRIALS, VARIANTS,
+    DURATION, DYNAMIC_TRIALS, EARLIER_PROTOCOLS, LINK_RATES, MAIN, MECHANISMS, NED, PROTOCOLS, ROOT, SWEEPS, TRIALS, VARIANTS,
     base_config, case_name, config_lines, directory, generate, scenario, uses_handover,
 )
 from runExperiments import PROJECTS, SAMPLES_DIR, SIM_DIR, libraries, logged, parallel, tool
@@ -20,7 +19,7 @@ CONTROLLER_PROJECTS = {'LeoCCUncoupled': ('leocc',), 'SaTCPUncoupled': ('os3', '
 
 def build_matrix(args, experiment, variant, handover, *, protocols=None, workload=False):
     if protocols is None:
-        protocols = PARETO_PROTOCOLS if experiment == '6' else MECHANISMS.get(experiment, MAIN)
+        protocols = MECHANISMS.get(experiment, MAIN)
         if args.protocols:
             protocols = (*protocols, *(name for name in EARLIER_PROTOCOLS if name in args.protocols))
     trials = args.trials or TRIALS
@@ -93,11 +92,7 @@ def simulate(job, *, workload_root=None, workload_ned=None, diagnostics=None, lo
     staged_flows = staged.with_suffix('.flows.csv')
     digest = hashlib.sha256(json.dumps([spec, signatures, base_config(),
                                         config_lines(spec, spec['controller'], workload=workload)], sort_keys=True).encode())
-    input_paths = [root / spec['scenario']]
-    if spec['experiment'] == '6':
-        input_paths = [PARETO_NED, root / PARETO_ROUTES, *input_paths]
-    else:
-        input_paths.insert(0, NED)
+    input_paths = [NED, root / spec['scenario']]
     if spec['controller'] == 'SaTCPUncoupled':
         input_paths.append(NED.with_name('EvaluationSatcp.ned'))
     if workload:
@@ -174,8 +169,6 @@ def main():
             parser.error('Use more than 11 s to plot results after warm-up')
         if args.duration < 65 and matrices.get(('A', None, False)):
             parser.error('Use at least 65 s to plot subflow recovery')
-        if args.duration <= PARETO_JOIN + 6 and matrices.get(('6', None, False)):
-            parser.error('Use more than 36 s to plot Experiment 6 before and after the new subflow joins')
     print(f'{sum(map(len, matrices.values()))} evaluation runs selected', flush=True)
     if args.step in ('all', 'simulate') and not args.dry_run:
         inputs = {controller: library_inputs(controller)

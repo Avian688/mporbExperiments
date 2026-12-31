@@ -228,10 +228,10 @@ class WorkloadEvaluationTests(unittest.TestCase):
             self.assertEqual(configs[0], configs[1].replace('OmegaStartup', 'Omega'))
 
     def test_omega_defaults_and_output_paths(self):
-        for experiment, variant, value in (('1', 'static', 40), ('2', None, 5), ('6', None, 4), ('B', None, 40)):
+        for experiment, variant, value in (('1', 'static', 40), ('2', None, 5), ('B', None, 40)):
             handover = evaluation.uses_handover(experiment)
             fraction, boost = ('0.05', '0.75') if experiment == 'B' else ('0.10', '0.95')
-            args = SimpleNamespace(values=(value,), protocols=('Omega', 'OmegaNonEdgeDisjoint'), trials=1, duration=300)
+            args = SimpleNamespace(values=(value,), protocols=('Omega',), trials=1, duration=300)
             for spec in build_matrix(args, experiment, variant, handover):
                 spec['arrivals'] = f'arrivals/V{value}_Run1.csv'
                 for use_workload in (False, True):
@@ -311,14 +311,14 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 self.assertEqual(config.count(f'deltaShuffleFraction = {spec["delta_shuffle_fraction"]:g}'), 3)
                 self.assertEqual(config.count(f'deltaShuffleThreshold = {spec["delta_shuffle_threshold"]:g}'), 3)
 
-    def test_shared_arrival_file_and_opt_in_configuration(self):
-        args = SimpleNamespace(values=None, protocols=('Omega', 'OmegaNonEdgeDisjoint'), trials=1, duration=44)
-        specs = build_matrix(args, '6', None, False)
+    def test_controllers_share_one_arrival_file(self):
+        args = SimpleNamespace(values=(5,), protocols=('Omega', 'OmegaPlus'), trials=1, duration=44)
+        specs = build_matrix(args, '2', None, True)
         profile = workload.read_profile('downloads')
         self.assertAlmostEqual(sum(weight for _, weight in profile), 1)
         self.assertAlmostEqual(sum(size * weight for size, weight in profile), 713364.0818, places=3)
         for spec in specs:
-            spec.update(arrivals='arrivals/V4_Run1.csv', profile_sha256='example',
+            spec.update(arrivals='arrivals/V5_Run1.csv', profile_sha256='example',
                         arrival_window_s=list(workload.arrival_window(44)), arrival_sigma=1,
                         offered_mbps_by_pair=workload.legacy_offered_rates(spec, .85))
         self.assertEqual(workload.make_arrivals(specs[0], profile), workload.make_arrivals(specs[1], profile))
@@ -327,10 +327,9 @@ class WorkloadEvaluationTests(unittest.TestCase):
             workload.generate(root, specs[:1], profile)
             workload.generate(root, specs[1:], profile)
             matrix = json.loads((root / 'matrix.json').read_text())
-            self.assertEqual({spec['controller'] for spec in matrix}, {'Omega', 'OmegaNonEdgeDisjoint'})
+            self.assertEqual({spec['controller'] for spec in matrix}, {'Omega', 'OmegaPlus'})
             text = (root / 'evaluation.ini').read_text()
-            self.assertIn('network = mporbexperiments.evaluation.EvaluationWorkloadPareto', text)
-            self.assertIn('max(0s, 30s - simTime())', text)
+            self.assertIn('network = mporbexperiments.evaluation.EvaluationWorkloadDumbbell', text)
             with (root / specs[0]['arrivals']).open() as f:
                 arrivals = list(csv.DictReader(f))
             self.assertTrue(arrivals)
@@ -717,7 +716,7 @@ class WorkloadEvaluationTests(unittest.TestCase):
             (results / 'Omega_V1_Run1.csv').write_text(
                 'start_s,end_s,pair_0_app_bytes,pair_1_app_bytes,pair_2_app_bytes,link_1_wire_bytes\n'
                 '0,1,0,0,0,0\n1,2,0,0,0,0\n2,3,1000,0,0,1000\n3,3.500000000001,1000,0,0,1000\n')
-            summary, fct, _, _ = workload_plots.summarize(root, spec)
+            summary, fct = workload_plots.summarize(root, spec)
             self.assertAlmostEqual(summary['simulation_end_s'], 3.5)
             self.assertEqual(summary['completed'], 1)
             self.assertEqual(fct[0]['median_ms'], 1000)
@@ -733,7 +732,7 @@ class WorkloadEvaluationTests(unittest.TestCase):
                 stream.write('1,1,10000,0,2.7,-1,-1,3.1\n2,2,1000,200,2.8,2.9,-1,3.2\n')
             bins = results / 'Omega_V1_Run1.csv'
             bins.write_text(bins.read_text().replace('2,3,1000,0,0,1000', '2,3,1000,0,200,1200'))
-            summary, fct, _, _ = workload_plots.summarize(root, spec)
+            summary, fct = workload_plots.summarize(root, spec)
             self.assertEqual((summary['flows'], summary['completed'], summary['failed']), (3, 1, 2))
             self.assertEqual((fct[0]['offered'], fct[0]['completed'], fct[0]['median_ms']), (3, 1, 1000))
             valid = flow_file.read_text()

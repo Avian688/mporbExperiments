@@ -13,7 +13,6 @@ ROOT = SIM_DIR / 'experiments' / 'evaluation'
 OMEGA_PROFILE = 'omega-shuffle10-boost095'
 OMEGA_SHUFFLE_THRESHOLD = 0.90
 NED = SIM_DIR.parent / 'src' / 'evaluation' / 'EvaluationDumbbell.ned'
-PARETO_NED = NED.with_name('EvaluationPareto.ned')
 PROTOCOLS = {
     'Delta': (*ORIGINAL_PROTOCOLS['Delta'][:2], 'Delta', COLOURS['Delta']),
     'Omega': (*ORIGINAL_PROTOCOLS['Omega'][:2], 'MPOrb (earlier Omega)', COLOURS['Omega']),
@@ -28,7 +27,6 @@ PROTOCOLS = {
     'SaTCPUncoupled': ('EvaluationSatcp', 'MpTcpMetaCubic', 'SaTCP uncoupled', COLOURS['SaTCPUncoupled']),
     'OLIA': ('MpTcp', 'MpTcpOlia', 'OLIA', COLOURS['OLIA']),
     'BALIA': ('MpTcp', 'MpTcpBalia', 'BALIA', COLOURS['BALIA']),
-    'OmegaNonEdgeDisjoint': ('MpOrb', 'MpOrbOmegaNonEdgeDisjoint', 'MPOrb shared-link', COLOURS['OmegaNonEdgeDisjoint']),
 }
 # Plots and tables show OmegaPlus, the newest model, as MPOrb. They leave out the earlier Omega controller and
 # its earlier startup variant. CSV summaries keep every controller.
@@ -48,9 +46,6 @@ def plotted(controllers, where):
 MAIN = ('OmegaPlus', 'OLIA', 'BALIA', 'OrbUncoupled', 'LeoCCUncoupled', 'SaTCPUncoupled')
 EARLIER_PROTOCOLS = ('Omega', 'OmegaStartup')
 MECHANISMS = {'A': ('Delta', 'OmegaPlus'), 'B': ('OrbUncoupled', 'Alpha', 'Delta', 'OmegaPlus')}
-PARETO_PROTOCOLS = (*MAIN, 'Alpha', 'Delta', 'OmegaNonEdgeDisjoint')
-PARETO_JOIN = 30
-PARETO_ROUTES = 'pareto_routes.xml'
 DURATION = 300
 TRIALS = 5
 DYNAMIC_TRIALS = 50
@@ -60,7 +55,7 @@ DYNAMIC_HANDOVER_INTERVAL = 5
 RTTS = tuple(range(20, 201, 20))
 LINK_RATES = (20, 40, 60, 80, 100)
 SWEEPS = {'A': (*LINK_RATES[:-1], 95), 'B': LINK_RATES, '1': LINK_RATES,
-          '2': tuple(range(1, 6)), '3': RTTS, '4': (3, 5, 10, 15, 20), '5': LINK_RATES, '6': (4,)}
+          '2': tuple(range(1, 6)), '3': RTTS, '4': (3, 5, 10, 15, 20), '5': LINK_RATES}
 VARIANTS = {'1': ('static', 'dynamic'), '3': ('inter', 'intra'), '4': ('deterministic', 'random')}
 SWEEP_LABELS = {'A': 'Background load (Mbps)', 'B': 'Link 1 capacity (Mbps)', '1': 'Link 1 capacity (Mbps)',
                 '2': 'Subflows per connection (B and C)', '3': 'RTT (ms)',
@@ -71,7 +66,7 @@ UDP_WIRE_BYTES = MSS + 8 + 20 + 7
 
 
 def uses_handover(experiment):
-    return experiment not in MECHANISMS and experiment != '6'
+    return experiment not in MECHANISMS
 
 
 def directory(experiment, variant, handover, duration, *, legacy_results=False):
@@ -136,9 +131,6 @@ def scenario(experiment, value, trial, duration=DURATION, *, variant=None, hando
         capacities, paths = [100, 100], [[0, 1], [0, 1]]
         access_mbps = [value, ACCESS_MBPS]
         ideal = [value, 200 - value]
-    elif experiment == '6':
-        capacities = [27, 36]
-        paths = [[0, 1] for _ in range(value)] + [[1, 0] for _ in range(value)]
     else:
         raise ValueError(f'Unknown experiment {experiment}')
 
@@ -171,9 +163,6 @@ def scenario(experiment, value, trial, duration=DURATION, *, variant=None, hando
                 paths=paths, rtts=rtts, starts=starts, events=events, foreground=foreground,
                 ideal=ideal, background=value if experiment == 'A' else 0,
                 release=RELEASE if experiment == 'A' else None)
-    if experiment == '6':
-        spec.update(join=PARETO_JOIN, bottleneck_routes=[[[0], [1]] for _ in range(value)] +
-                    [[[1], [0, 1]] for _ in range(value)])
     return spec
 
 
@@ -218,20 +207,6 @@ def write_routes(path, spec):
     write_scenario(path, script)
 
 
-def write_pareto_routes(path, spec):
-    config = ET.Element('config')
-    ET.SubElement(config, 'interface', hosts='**', address='10.x.x.x', netmask='255.x.x.x')
-    ET.SubElement(config, 'autoroute', sourceHosts='left[*] right[*] blueXExit blueTExit redXExit redTExit server[*]',
-                  metric='delay')
-    for c, paths in enumerate(spec['paths']):
-        exits = ('blueXExit', 'blueTExit') if c < spec['value'] else ('redTExit', 'redXExit')
-        for lane, exit_router in zip(paths, exits):
-            ET.SubElement(config, 'route', hosts=f'client[{c}]', destination=f'server[{c}]>{exit_router}',
-                          netmask='/32', gateway=f'left[{lane}]>client[{c}]')
-    ET.indent(config)
-    ET.ElementTree(config).write(path, encoding='unicode')
-
-
 def base_config():
     # Reuse the existing OrbCC-aligned transport and scheduler parameters.
     excluded = ('network ', '*.numberOfConnections ', 'sim-time-limit ', '*.client[*].app',
@@ -251,9 +226,6 @@ def config_lines(spec, controller, *, workload=False):
     tcp, algorithm, _, _ = PROTOCOLS[controller]
     name = spec['config']
     experiment = spec['experiment']
-    pareto = experiment == '6'
-    if controller == 'OmegaNonEdgeDisjoint' and not pareto:
-        raise ValueError('OmegaNonEdgeDisjoint is only available in Experiment 6')
     paths, rtts = spec['paths'], spec['rtts']
     window_updates = spec.get('mechanism_window_updates', False)
     capture = spec.get('mechanism_capture_s') if workload else None
@@ -263,13 +235,12 @@ def config_lines(spec, controller, *, workload=False):
     tuned_omega = plus or (omega and experiment not in MECHANISMS)
     boost_threshold = spec.get('omega_boost_threshold', 0.95 if tuned_omega else 0.75)
     boost_assignment = f'**.tcp.omegaBoostThreshold = {boost_threshold:g}'
-    layout = [] if pareto else [f'*.routed = {"true" if experiment in ("4", "5") else "false"}',
-                               f'*.accessMbps = {json.dumps(spec["access_mbps"])}',
-                               f'*.rankSlots = {max(map(len, paths))}']
     duration_key = '*.workloadMetrics.arrivalCutoff' if workload and spec.get('drain_downloads') else 'sim-time-limit'
     lines = ['', f'[Config {name}]', 'seed-set = 1', f'{duration_key} = {spec["duration"]:g}s',
              f'*.numConnections = {len(paths)}', f'*.bottlenecks = {len(spec["capacities"])}',
-             *layout, f'*.paths = {json.dumps(paths)}', *([] if pareto else [f'*.rttMs = {json.dumps(rtts)}']),
+             f'*.routed = {"true" if experiment in ("4", "5") else "false"}',
+             f'*.accessMbps = {json.dumps(spec["access_mbps"])}', f'*.rankSlots = {max(map(len, paths))}',
+             f'*.paths = {json.dumps(paths)}', f'*.rttMs = {json.dumps(rtts)}',
              f'*.recorder.numConnections = {spec["foreground"]}',
              '*.recorder.recordPathMetrics = true', '*.recorder.recordCoreLinks = true',
              f'*.recorder.recordAccessLinks = {"true" if experiment == "5" else "false"}',
@@ -284,10 +255,8 @@ def config_lines(spec, controller, *, workload=False):
         lines.append('*.recorder.recordWindowUpdates = true')
         if uses_boost:
             lines.append(boost_assignment)
-    if pareto:
-        lines.append(f'*.configurator.config = xmldoc("{PARETO_ROUTES}")')
     if workload:
-        network = 'EvaluationWorkloadPareto' if pareto else 'EvaluationWorkloadDumbbell'
+        network = 'EvaluationWorkloadDumbbell'
         if capture:
             network = 'EvaluationWorkloadHandshake'
             start, end = capture
@@ -302,8 +271,6 @@ def config_lines(spec, controller, *, workload=False):
                   '**.tcp.independentAppConnections = true', f'*.workloadMetrics.portStride = {stride}',
                   f'*.workloadMetrics.flowFile = "results/{name}.staged.flows.csv"',
                   f'*.workloadMetrics.binFile = "results/{name}.staged.csv"']
-    elif pareto:
-        lines.insert(len(lines) - 1, 'network = mporbexperiments.evaluation.EvaluationPareto')
     if uses_boost and not (window_updates or capture):
         lines.append(boost_assignment)
     if plus:
@@ -376,16 +343,11 @@ def config_lines(spec, controller, *, workload=False):
                   f'{client}.tcp.**.numberOfSubflows = {ranks}', f'{server}.tcp.**.numberOfSubflows = {ranks}',
                   f'{source}.numberOfSubflows = {ranks}', f'{sink}.numberOfSubflows = {ranks}',
                   f'{client}.tcp.subflowRemoteAddresses = "{" ".join(f"server[{c}]%ppp{r}" for r in range(ranks))}"']
-        if pareto and c >= spec['value']:
-            offsets = (f'"0s " + string(max(0s, {spec["join"]}s - simTime()))' if workload else
-                       f'"0s {spec["join"] - start:.6f}s"')
-            lines.append(f'{client}.tcp.conn-*.subflowStartTimes = {offsets}')
         if leocc:
             lines.append(f'{client}.numApps = {1 + ranks}')
             for rank in range(ranks):
                 ping = f'{client}.app[{rank + 1}]'
-                ping_start = spec['join'] if pareto and c >= spec['value'] and rank == 1 else 0
-                lines += [f'{ping}.typename = "LeoccPingApp"', f'{ping}.startTime = {ping_start}s',
+                lines += [f'{ping}.typename = "LeoccPingApp"', f'{ping}.startTime = 0s',
                           f'{ping}.srcAddr = "client[{c}]%ppp{rank}"',
                           f'{ping}.destAddr = "server[{c}]%ppp{rank}"',
                           f'{ping}.sendInterval = 10ms', f'{ping}.packetSize = 1B']
@@ -405,8 +367,6 @@ def generate(root, specs, *, workload=False):
     (root / 'results').mkdir(exist_ok=True)
     lines = base_config()
     paths = set()
-    if specs[0]['experiment'] == '6':
-        write_pareto_routes(root / PARETO_ROUTES, specs[0])
     for spec in specs:
         relative = spec['scenario']
         if relative not in paths:
