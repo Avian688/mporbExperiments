@@ -1,4 +1,4 @@
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import csv
 from io import StringIO
 import json
@@ -220,8 +220,9 @@ class WorkloadEvaluationTests(unittest.TestCase):
                                      (.85, [2, 32], True, 'SpaceGEN web'))
                     self.assertEqual(len(rates), spec['foreground'])
                     self.assertAlmostEqual(sum(rates), spec['aggregate_offered_mbps'])
-                    self.assertEqual([rate for _, rate in spec.get('offered_steps', ())],
-                                     [187, 204, 221] if spec['variant'] == 'dynamic' else [])
+                    changes = [spec, *spec['events']] if spec['variant'] == 'dynamic' else []
+                    np.testing.assert_allclose([rate for _, rate in spec.get('offered_steps', ())],
+                                               [.85 * sum(change['capacities']) for change in changes])
                     if spec['experiment'] == '5':
                         self.assertEqual((spec['pair_selection'], rates), ('weighted', [.85 * spec['value'], 85]))
                     else:
@@ -251,16 +252,48 @@ class WorkloadEvaluationTests(unittest.TestCase):
             specs = json.loads((fixed / 'matrix.json').read_text())
             self.assertEqual({spec['config']: (spec, (fixed / spec['arrivals']).read_bytes()) for spec in specs}, saved)
 
-    def test_capacity_load_changes_the_poisson_rate_with_link_1(self):
+    def test_dynamic_experiment_1_matches_the_bulk_suite(self):
+        argv = ['runEvaluationWorkload.py', '--experiments', '1', '--variants', 'dynamic', '--duration', '32']
+        args = SimpleNamespace(values=None, trials=2, duration=32, protocols=('OLIA',))
+        bulk = build_matrix(args, '1', 'dynamic', True)
+        with TemporaryDirectory() as directory, patch.object(workload, 'ROOT', Path(directory)):
+            evaluation.generate(Path(directory) / 'bulk', bulk)
+            for options, folder in ([], 'poisson-uniform/web'), (['--capacity-load'], 'poisson-capacity85/web'):
+                with patch.object(sys, 'argv', [*argv, *options, '--protocols', 'OLIA', '--trials', '2', '--step', 'generate']):
+                    workload.main()
+                manifest, = (Path(directory) / 'drain' / folder).rglob('matrix.json')
+                for ours, theirs in zip(json.loads(manifest.read_text()), bulk, strict=True):
+                    self.assertEqual({key: ours[key] for key in theirs}, json.loads(json.dumps(theirs)))
+                    self.assertEqual((manifest.parent / ours['scenario']).read_bytes(),
+                                     (Path(directory) / 'bulk' / theirs['scenario']).read_bytes())
+        for options, runs in ([], 300), (['--trials', '5'], 30):
+            with patch.object(sys, 'argv', [*argv, *options, '--dry-run']), redirect_stdout(StringIO()) as output:
+                workload.main()
+            self.assertIn(f'{runs} workload evaluation runs selected', output.getvalue())
+
+    def test_dynamic_figures_are_cdfs_over_runs(self):
+        import matplotlib.pyplot as plt
+
+        metric = 'mean_second_demand_r_fair'
+        rows = [{'value': 'Random', 'trial': trial, 'controller': 'OLIA', metric: trial / 8} for trial in range(1, 4)]
+        with patch('plotEvaluation.save_pdf') as save:
+            workload_plots.sweep_plot(plt, Path('plots/fairness'), rows, metric, None, workload_plots.R_FAIR_LABEL)
+        _, figure, path = save.call_args.args
+        self.assertEqual(path, Path('plots/fairness'))
+        np.testing.assert_allclose(figure.axes[0].lines[0].get_xdata(), [.625, .625, .75, .875])
+        plt.close(figure)
+
+    def test_capacity_load_changes_the_poisson_rate_with_the_links(self):
         profile = workload.read_profile()
         request_mbits = 8e-6 * sum(size * weight for size, weight in profile)
         for trial in range(1, 4):
-            spec = evaluation.scenario('1', 20, trial, 100, variant='dynamic', workload=True)
+            spec = evaluation.scenario('1', 'Random', trial, 100, variant='dynamic')
             spec['arrival_window_s'] = [2, 100]
             spec.update(arrival_model='poisson', **workload.capacity_demand(spec, .85))
             starts = [2, *(event['up'] for event in spec['events'])]
             self.assertEqual([begin for begin, _ in spec['offered_steps']], starts)
-            np.testing.assert_allclose([rate for _, rate in spec['offered_steps']], [187, 204, 221, 238, 255, 187, 204])
+            np.testing.assert_allclose([rate for _, rate in spec['offered_steps']],
+                                       [.85 * sum(change['capacities']) for change in (spec, *spec['events'])])
             ends = [*starts[1:], 100]
             average = sum(rate * (end - begin) for (begin, rate), end in zip(spec['offered_steps'], ends)) / 98
             self.assertAlmostEqual(spec['aggregate_offered_mbps'], average)
@@ -278,10 +311,11 @@ class WorkloadEvaluationTests(unittest.TestCase):
             self.assertGreater(expected + unit.expovariate(1), 98 * average / request_mbits)
 
             # Sizes and pairs keep the order of the fixed schedules.
-            static = evaluation.scenario('1', 20, trial, 100, variant='static', workload=True)
-            static.update(arrival_window_s=[2, 100], aggregate_offered_mbps=187)
+            static = evaluation.scenario('1', 20, trial, 100, variant='static')
+            static.update(arrival_window_s=[2, 100], aggregate_offered_mbps=spec['offered_steps'][0][1])
             constant = workload.make_arrivals(static, profile)
-            self.assertEqual([row[1:] for row in constant], [row[1:] for row in arrivals[:len(constant)]])
+            shared = min(len(constant), len(arrivals))
+            self.assertEqual([row[1:] for row in constant[:shared]], [row[1:] for row in arrivals[:shared]])
             before = [time for time, *_ in arrivals if time < starts[1]]
             self.assertEqual(before, [time for time, *_ in constant[:len(before)]])
 
@@ -290,7 +324,7 @@ class WorkloadEvaluationTests(unittest.TestCase):
         for uplink in evaluation.LINK_RATES:
             counts = [0, 0]
             for trial in range(1, 6):
-                spec = evaluation.scenario('5', uplink, trial, workload=True)
+                spec = evaluation.scenario('5', uplink, trial)
                 spec['arrival_window_s'] = [2, 300]
                 spec.update(arrival_model='poisson', **workload.capacity_demand(spec, .85))
                 for _, pair, _, slot in workload.make_arrivals(spec, profile):

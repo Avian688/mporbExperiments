@@ -9,7 +9,7 @@ import os
 import signal
 
 from evaluation import (
-    DURATION, DYNAMIC_TRIALS, EARLIER_PROTOCOLS, LINK_RATES, MAIN, MECHANISMS, NED, PROTOCOLS, ROOT, SWEEPS, TRIALS, VARIANTS,
+    DURATION, DYNAMIC_TRIALS, EARLIER_PROTOCOLS, MAIN, MECHANISMS, NED, PROTOCOLS, ROOT, SWEEPS, TRIALS, VARIANTS,
     base_config, case_name, config_lines, directory, generate, scenario, uses_handover,
 )
 from runExperiments import PROJECTS, SAMPLES_DIR, SIM_DIR, libraries, logged, parallel, tool
@@ -17,17 +17,15 @@ from runExperiments import PROJECTS, SAMPLES_DIR, SIM_DIR, libraries, logged, pa
 CONTROLLER_PROJECTS = {'LeoCCUncoupled': ('leocc',), 'SaTCPUncoupled': ('os3', 'leosatellites', 'satcp')}
 
 
-def build_matrix(args, experiment, variant, handover, *, protocols=None, workload=False):
+def build_matrix(args, experiment, variant, handover, *, protocols=None):
     if protocols is None:
         protocols = MECHANISMS.get(experiment, MAIN)
         if args.protocols:
             protocols = (*protocols, *(name for name in EARLIER_PROTOCOLS if name in args.protocols))
     trials = args.trials or TRIALS
-    if variant == 'dynamic' and not workload:
+    if variant == 'dynamic':
         values = ('Random',)
         trials = args.trials or DYNAMIC_TRIALS
-    elif variant == 'dynamic':
-        values = LINK_RATES[:1]
     else:
         values = (3,) if variant == 'deterministic' else SWEEPS[experiment]
     matrix = []
@@ -35,8 +33,7 @@ def build_matrix(args, experiment, variant, handover, *, protocols=None, workloa
         if args.values and value not in args.values and variant != 'dynamic':
             continue
         for trial in range(1, trials + 1):
-            spec = scenario(experiment, value, trial, args.duration, variant=variant, handover=handover,
-                            workload=workload)
+            spec = scenario(experiment, value, trial, args.duration, variant=variant, handover=handover)
             for controller in protocols:
                 if args.protocols and controller not in args.protocols:
                     continue

@@ -57,7 +57,7 @@ class EvaluationTests(unittest.TestCase):
     def test_dynamic_links_change_at_random_every_five_seconds(self):
         args = SimpleNamespace(values=None, trials=None, duration=300, protocols=None)
         matrix = runEvaluation.build_matrix(args, '1', 'dynamic', True)
-        self.assertEqual(len(matrix), 300)
+        self.assertEqual((len(matrix), {spec['value'] for spec in matrix}), (300, {'Random'}))
         self.assertEqual(len(runEvaluation.build_matrix(args, '1', 'static', True)), 150)
         schedules = {}
         for spec in matrix:
@@ -74,13 +74,6 @@ class EvaluationTests(unittest.TestCase):
             connects = ET.parse(path).findall('.//connect')
             self.assertEqual([node.find("param[@name='datarate']").attrib['value'] for node in connects[:6:2]],
                              [f'{rate}Mbps' for rate in matrix[0]['events'][0]['capacities']])
-
-    def test_workload_dynamic_variant_keeps_the_link_1_cycle(self):
-        args = SimpleNamespace(values=None, trials=1, duration=61, protocols=None)
-        spec = runEvaluation.build_matrix(args, '1', 'dynamic', True, workload=True)[0]
-        self.assertEqual((spec['value'], spec['capacities']), (20, [20, 100, 100]))
-        self.assertEqual([(event['down'], event['capacities'][0]) for event in spec['events']],
-                         [(15, 40), (30, 60), (45, 80), (60, 100)])
 
     def test_dynamic_run_is_measured_against_the_ideal_of_each_second(self):
         import numpy as np

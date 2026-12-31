@@ -100,14 +100,13 @@ def sharing_paths(variant, connections, epoch, rng, previous=None):
             return candidate
 
 
-def scenario(experiment, value, trial, duration=DURATION, *, variant=None, handover=None, workload=False):
+def scenario(experiment, value, trial, duration=DURATION, *, variant=None, handover=None):
     # Independent streams keep route/outage draws distinct from start-time variation.
     starts_rng = random.Random(7999 + trial)
     routes_rng = random.Random(20_000 + trial)
     handover_rng = random.Random(30_000 + trial)
     capacities_rng = random.Random(40_000 + trial)
-    # The workload suite keeps the dynamic variant that cycles link 1 through LINK_RATES.
-    random_links = experiment == '1' and variant == 'dynamic' and not workload
+    random_links = experiment == '1' and variant == 'dynamic'
     if handover is None:
         handover = uses_handover(experiment)
     access_mbps = []
@@ -154,9 +153,6 @@ def scenario(experiment, value, trial, duration=DURATION, *, variant=None, hando
         events.append(dict(down=time, up=round(time + outage, 6), paths=previous))
         if random_links:
             events[-1]['capacities'] = random_capacities(capacities_rng)
-        elif experiment == '1' and variant == 'dynamic':
-            capacity = LINK_RATES[(LINK_RATES.index(value) + epoch) % len(LINK_RATES)]
-            events[-1]['capacities'] = [capacity, 100, 100]
 
     spec = dict(experiment=experiment, variant=variant, handover=handover, value=value, trial=trial,
                 duration=duration, capacities=capacities, access_mbps=access_mbps,

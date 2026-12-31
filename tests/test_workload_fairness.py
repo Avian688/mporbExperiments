@@ -69,17 +69,16 @@ class FairnessTests(unittest.TestCase):
         self.assertEqual(eight['contributing_trials'], 0)
         self.assertTrue(np.isnan(eight['r_fair']))
 
-    def test_dynamic_active_capacity_and_handover(self):
-        spec = dict(self.spec, variant='dynamic', experiment='1', value=20, capacities=[20],
+    def test_dynamic_seconds_form_one_group_at_their_own_capacity(self):
+        spec = dict(self.spec, variant='dynamic', experiment='1', value='Random', capacities=[20],
                     events=[dict(down=15, up=15.1, capacities=[60])])
         fields = dict(competing_downloads=np.array([2, 2]), connection_bytes=np.array([2, 2]),
                       connection_bytes_squared=np.array([2, 4]), connection_p10_bytes=np.array([1, 0]))
         study = FairnessStudy()
         study.add(spec, np.array([14, 15]), np.array([15, 16]), fields, np.full((2, 1), 1e6))
-        before, _, after, _ = study.trials
-        self.assertEqual((before['value'], after['value']), (20, 60))
-        self.assertAlmostEqual(after['core_utilization_pct'], 800 / 54)
-        self.assertEqual((before['cv'], after['cv']), (0, 1))
+        full, _ = study.trials
+        self.assertEqual((full['value'], full['eligible_seconds'], full['cv']), ('Random', 2, .5))
+        self.assertAlmostEqual(full['core_utilization_pct'], 1600 / (20 + 54))
 
     def test_bin_only_saved_case_without_flow_csv(self):
         with TemporaryDirectory() as tmp:

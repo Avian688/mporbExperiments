@@ -768,7 +768,7 @@ def dynamic_cdf(plt, output, runs, metric, xlabel, filename):
     handles = []
     for controller, (_, _, label, colour) in PROTOCOLS.items():
         values = [row[metric] for row in runs if row['controller'] == controller]
-        x, y = cdf_points(1 - value if metric == 'allocation_r_fair' else value for value in values)
+        x, y = cdf_points(1 - value if metric.endswith('_r_fair') else value for value in values)
         if len(x):
             ax.step(x, y, where='post', color=colour)
             handles.append(Line2D([], [], color=colour, label=label))

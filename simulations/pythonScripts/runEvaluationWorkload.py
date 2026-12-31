@@ -216,8 +216,9 @@ def main():
                         help='Poisson suite defaults to ' + ', '.join(WORKLOAD_PROTOCOLS))
     parser.add_argument('--variants', nargs='+', choices=tuple(v for variants in evaluation.VARIANTS.values() for v in variants))
     parser.add_argument('--experiment4-handover', choices=('on', 'off', 'both'), default='on')
-    parser.add_argument('--values', nargs='+', type=int)
-    parser.add_argument('--trials', type=int, default=evaluation.TRIALS)
+    parser.add_argument('--values', nargs='+', type=int, help='Limit sweep points (dynamic Experiment 1 has none)')
+    parser.add_argument('--trials', type=int,
+                        help=f'Runs per setting (default: {evaluation.TRIALS}, or {evaluation.DYNAMIC_TRIALS} for dynamic Experiment 1)')
     parser.add_argument('--cores', type=int, default=1)
     parser.add_argument('--duration', type=float, default=evaluation.DURATION,
                         help='Arrival cutoff in simulated seconds (default 300)')
@@ -295,7 +296,7 @@ def main():
                                (args.stall_after, 0, 'stall-after')):
         if not math.isfinite(value) or value <= lower:
             parser.error(f'--{name} must be finite and greater than {lower}')
-    if args.cores < 1 or args.trials < 1:
+    if args.cores < 1 or (args.trials is not None and args.trials < 1):
         parser.error('--cores and --trials must be positive')
     if args.spacegen_dir and saved_only:
         parser.error('Saved results do not need --spacegen-dir')
@@ -305,7 +306,7 @@ def main():
                    if args.stall_diagnostics is not None else None)
 
     protocols = BOOST_ABLATION if args.boost_ablation else None
-    matrix = {mode: build_matrix(args, *mode, protocols=protocols, workload=True) for mode in selected_modes(args)}
+    matrix = {mode: build_matrix(args, *mode, protocols=protocols) for mode in selected_modes(args)}
     matrix = {mode: specs for mode, specs in matrix.items() if specs}
     if not matrix:
         parser.error('No matching experiment configurations')

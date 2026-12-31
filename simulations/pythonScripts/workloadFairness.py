@@ -1,12 +1,11 @@
 """Supplementary competing-download fairness from saved one-second bins."""
 from collections import defaultdict
-from itertools import product
 
 import numpy as np
 
 from evaluation import PROTOCOLS
-from plotEvaluation import R_FAIR_LABEL, save_pdf, write_csv
-from plotStyle import MARKERS, RTT_SIZE, errorbar, finish_figure, panel_figure, top_legend
+from plotEvaluation import R_FAIR_LABEL, dynamic_cdf, save_pdf, write_csv
+from plotStyle import MARKERS, RTT_SIZE, errorbar, finish_figure, panel_figure, plot_style, top_legend
 
 
 def available_core_mbits(spec, start, end):
@@ -40,20 +39,11 @@ def trial_rows(spec, starts, ends, fields, links):
     relative = 100 * fields['connection_p10_bytes'][valid] / mean
     capacity = np.array([available_core_mbits(spec, a, b) for a, b in zip(starts[valid], ends[valid])])
     mbits = links[valid].sum(axis=1) * 8e-6
-    identity = {key: spec[key] for key in ('config', 'controller', 'trial')}
-    # Dynamic changes follow short outages at integer-second boundaries.
-    # Tag bins by the last active capacity before their end, including drain.
-    values = np.full(len(starts), spec['value'])
-    if spec['variant'] == 'dynamic':
-        for event in spec['events']:
-            if 'capacities' in event:
-                values[ends > event['up']] = event['capacities'][0]
+    identity = {key: spec[key] for key in ('config', 'controller', 'trial', 'value')}
     left, right = spec['arrival_window_s']
     windows = {'drain_inclusive': np.ones(len(starts), dtype=bool),
                'arrival_window': (starts >= max(2, left)) & (ends <= min(300, right))}
-    for value, window in product(np.unique(values), windows):
-        mask = windows[window] & (values == value)
-        identity['value'] = int(value)
+    for window, mask in windows.items():
         selected = mask[valid]
         zero = counts[mask & competing & (total == 0)]
         available = capacity[selected].sum()
@@ -116,8 +106,6 @@ class FairnessStudy:
             target.append(row)
 
     def export(self, plt, output, spec, xlabel, *, required):
-        if spec['variant'] == 'dynamic':
-            xlabel = 'Link 1 capacity (Mbps)'
         if self.missing:
             message = 'Missing competing-download counters in ' + ', '.join(self.missing)
             if required:
@@ -141,7 +129,11 @@ class FairnessStudy:
                     ('cv', 'connection_cv', CV_LABEL),
                     ('relative_p10_pct', 'connection_relative_p10', 'P10 goodput (% of mean)'),
                     ('concurrency', 'connection_concurrency', 'Mean competing downloads')):
-                sweep(plt, folder / filename, points, controllers, values, metric, xlabel, label)
+                if xlabel is None:
+                    with plot_style(cdf=True):
+                        dynamic_cdf(plt, folder, runs, metric, label, filename)
+                else:
+                    sweep(plt, folder / filename, points, controllers, values, metric, xlabel, label)
             panels(plt, folder, spec, controllers, values, exact, runs, points, concurrency=True)
             panels(plt, folder, spec, controllers, values, exact, runs, points, concurrency=False)
 
@@ -214,6 +206,8 @@ def panels(plt, folder, spec, controllers, values, exact, runs, points, *, concu
                 if concurrency:
                     ax.xaxis.set_major_locator(MaxNLocator(integer=True))
                 title = f'K = {value}' if by_k else f'Link 1 = {value} Mb/s'
+                if spec['variant'] == 'dynamic':
+                    title = 'Random link capacities'
                 ax.set_title(title)
                 ax.set(xlabel='Competing downloads' if concurrency else 'Forward core utilisation (%)',
                        ylabel=R_FAIR_LABEL if concurrency else CV_LABEL)

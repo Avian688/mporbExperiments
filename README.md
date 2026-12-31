@@ -290,12 +290,13 @@ after building the release libraries.
 python3 runEvaluationWorkload.py --cores 25
 ```
 
-This selects 1,260 runs across 42 settings, five 300 s trials and six
-controllers per setting. The controllers are MPOrb (`OmegaPlus`), OLIA, BALIA,
+This selects 1,530 runs of 300 s across 42 settings and six controllers, with
+five trials per setting, or 50 for dynamic Experiment 1. Use `--trials 5` for
+five throughout (1,260 runs). The controllers are MPOrb (`OmegaPlus`), OLIA, BALIA,
 uncoupled OrbCC, uncoupled LeoCC and uncoupled SaTCP. Add `--protocols` with
 `Omega` to include the earlier model. Experiment 4 includes handovers by default. Add
 `--experiment4-handover both` to also run the cases without outages
-(1,440 runs total). Use `--dry-run` to list cases, `--step generate` to
+(1,710 runs total). Use `--dry-run` to list cases, `--step generate` to
 inspect schedules or `--step plot` to replot the selected results.
 `--experiments`, `--protocols`, `--values` and `--trials` narrow the selection.
 
@@ -327,7 +328,8 @@ The report lists the outstanding flows, sockets, TCP states, retransmission
 counters and pending timers. The fixed-stop mode has no drain watchdog.
 
 The numbered layouts, rank assignments and route changes match the bulk
-suite. In Experiment 5, A's two subflows share a constrained access link.
+suite, as do the random link capacities in dynamic Experiment 1. Its figures are
+CDFs over runs. In Experiment 5, A's two subflows share a constrained access link.
 At that link, both MPOrb controllers and uncoupled OrbCC use a standard
 `PintQueue` sized to one bandwidth-delay product. MPOrb still uses
 `MpOrbDeltaQueue` on the forward core links. The other controllers retain
@@ -353,7 +355,7 @@ python3 runEvaluationWorkload.py --capacity-load --cores 25
 
 | Experiment | Expected offered payload |
 | --- | --- |
-| 1 | `0.85 × (x + 200)` Mb/s for link 1 capacity `x`, split equally among A, B and C. The static sweep offers 187, 204, 221, 238 and 255 Mb/s. In the dynamic variant, the arrival rate changes whenever link 1 reconnects at a new capacity. |
+| 1 | `0.85 × (x + 200)` Mb/s for link 1 capacity `x`, split equally among A, B and C. The static sweep offers 187, 204, 221, 238 and 255 Mb/s. The dynamic variant offers 85% of its three random capacities, and the arrival rate changes whenever the links reconnect. |
 | 2 | 85 Mb/s for every K, with the same schedules as the default mode. This is 85% of core capacity at K=1 and 17% at K=5. |
 | 3 | 170 Mb/s in both RTT sweeps, split equally between A and B. |
 | 4 | 255 Mb/s for both route variants, split equally among the pairs. Download times and sizes stay the same for every number of pairs. |
@@ -366,6 +368,8 @@ uplink rate in 8 of the 25 default schedules, or 11 with headers. In Experiment 
 random routes sometimes put four of five pairs on the same two links, which
 offers 204 Mb/s on 200 Mb/s of capacity for a 15 s interval. With 10 pairs,
 trial 1 starts with nine on the same two links, at 229.5 Mb/s until 15 s.
+In dynamic Experiment 1, B and C together offer more than links 2 and 3 can
+carry in 19% of the 5 s intervals.
 
 Inputs, results, logs and plots go under `drain/poisson-capacity85/web/`, for example
 `experiment1/static-handover/300s/`. Add `--capacity-load` to `--step plot` or
@@ -403,8 +407,7 @@ python3 runEvaluationWorkload.py --step fairness --experiments 1 2 --offered-mbp
 
 The standard plot step also includes these outputs. The main directory uses
 the full run including drain. The `arrival_window/` subdirectory uses only
-complete bins inside 2–300 s and the recorded arrival interval. Dynamic
-Experiment 1 groups seconds by the Link 1 capacity active after each handover.
+complete bins inside 2–300 s and the recorded arrival interval.
 Utilisation divides transmitted wire bits by available forward core capacity
 over the same eligible seconds, accounting for outages.
 
@@ -430,7 +433,7 @@ deviation across contributing trials and are omitted for a single trial.
 trial means, aggregate means, spread and support. The corresponding exact-count
 files are `connection_r_fair_by_concurrency_trials.csv` and
 `connection_r_fair_by_concurrency.csv`. The `value` column is Link 1 capacity
-in Mb/s or K. Undefined relative metrics are NaN.
+in Mb/s, K, or `Random` for dynamic Experiment 1. Undefined relative metrics are NaN.
 
 Rebuild `mporbExperiments` before recording the new columns. Earlier results
 can still be replotted for pair-level fairness.
@@ -490,6 +493,8 @@ with Omega. A negative short-flow p95 change means faster completions.
 With a fixed load, neither K nor link capacity changes the total offered rate. In Experiment 2
 each of A, B and C receives a third of the requests in expectation (28.33 Mbps
 each). Experiment 5 offers 42.5 Mbps per pair even when A has a 20 Mbps link.
+The three links of dynamic Experiment 1 add up to 179 Mbps on average, so
+`--offered-mbps 170` fills them once headers are counted.
 Independent random streams for times, pairs and sizes let every controller
 and every K replay the same requests for a given trial. Changing the number
 of pairs preserves the request times and sizes.
@@ -521,9 +526,9 @@ than 10 MB. Each download's goodput is its size divided by its FCT. FCT starts
 at the scheduled request time and includes connection setup. Each point
 averages the per-trial means, and its bars show ±1 sample standard deviation
 when at least two trials have completed long downloads. Offered and completed
-counts are in `fct_by_size.csv`. The five default Web schedules contain 74
-requests over 10 MB per setting. Check completion counts because large
-requests can still be active at the cutoff.
+counts are in `fct_by_size.csv`. The default Web schedules contain 77 requests
+over 10 MB per setting, or 738 for dynamic Experiment 1. Check completion counts
+because large requests can still be active at the cutoff.
 
 Experiments 1 and 2 also produce `workload_summary_table.pdf` and
 `workload_breakdown_table.pdf`, with one page per selected sweep point. The
@@ -954,8 +959,8 @@ value per run for each CDF:
 
 `goodput_example.pdf` shows 60–90 s of the first run against the ideal rates.
 `runs.csv` holds the values behind the CDFs, and `bandwidth_epochs.csv` the
-capacities, goodput and ideal rates between handovers. The workload suite keeps
-its own dynamic variant, which cycles link 1 through 20–100 Mb/s every 15 s.
+capacities, goodput and ideal rates between handovers. The workload suite uses
+the same link capacities and handover times.
 
 For Experiment 2, the feasible A, B and C reference is
 `(100/3,100/3,100/3)`, `(200/3,200/3,200/3)`, `(100,100,100)`,

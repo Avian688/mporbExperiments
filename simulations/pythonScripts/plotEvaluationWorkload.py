@@ -8,7 +8,7 @@ from filecmp import cmp
 import numpy as np
 
 from evaluation import PROTOCOLS, SWEEP_LABELS, plotted
-from plotEvaluation import R_FAIR_LABEL, cases_for, finite_mean, save_pdf, write_csv
+from plotEvaluation import R_FAIR_LABEL, cases_for, dynamic_cdf, finite_mean, save_pdf, write_csv
 from plotStyle import MARKERS, RTT_SIZE, errorbar, finish_figure, plot_style, top_legend
 from workloadFairness import FairnessStudy, available_core_mbits
 
@@ -183,6 +183,10 @@ def summarize(root, spec, *, table_trials=None, fairness=None):
 
 
 def sweep_plot(plt, output, rows, metric, xlabel, ylabel, *, show_trial_spread=False):
+    if xlabel is None:
+        with plot_style(cdf=True):
+            dynamic_cdf(plt, output.parent, rows, metric, ylabel, output.name)
+        return
     values = sorted({row['value'] for row in rows})
     groups = defaultdict(list)
     for row in rows:
@@ -290,7 +294,7 @@ def workload_tables(plt, output, table_trials, spec):
             if spec['experiment'] == '2':
                 label = f'K = {value}'
             elif spec['variant'] == 'dynamic':
-                label = f'Initial link 1 capacity {value} Mb/s (dynamic sweep)'
+                label = 'Random link capacities'
             else:
                 label = f'Link 1 capacity {value} Mb/s'
             for pdf, headers, rows, width, first_column in (
@@ -385,9 +389,8 @@ def plot(root, output, configs, *, baseline_root=None, fairness_only=False):
     experiment = first['experiment']
     table_trials = defaultdict(list) if experiment in ('1', '2') else None
     study = FairnessStudy() if table_trials is not None else None
-    xlabel = SWEEP_LABELS[experiment]
-    if first['variant'] == 'dynamic':
-        xlabel = 'Initial link 1 capacity (Mbps)'
+    # Dynamic Experiment 1 has no sweep, so its figures are CDFs over runs.
+    xlabel = SWEEP_LABELS[experiment] if first['variant'] != 'dynamic' else None
     for source, spec in cases:
         visible = spec['controller'] in shown
         if fairness_only:
