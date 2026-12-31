@@ -4,7 +4,7 @@
 
 | Suite or experiment | What it measures |
 | --- | --- |
-| [Bulk-transfer evaluation](#mporb-evaluation) | Controlled MPOrb microbenchmarks. A and B isolate the utilisation boost and bandwidth shuffling. Experiments 1–6 compare controllers under asymmetric load, different subflow counts, RTT differences, changing route sharing, access limits and overlapping paths. |
+| [Bulk-transfer evaluation](#mporb-evaluation) | Controlled MPOrb microbenchmarks. A and B isolate the utilisation boost and bandwidth shuffling. Experiments 1–5 compare controllers under asymmetric load, different subflow counts, RTT differences, changing route sharing and access limits. |
 | [Mechanism experiments](#mechanism-experiments) | Short runs that switch off one OmegaPlus mechanism at a time: startup (M0), startup and reclaim (M1), Delta (M2 and M2rtt), and Alpha and starter counting (M3). |
 | [Finite-download evaluation](#mporb-workload-evaluation) | Runs Experiments 1–5 by default with SpaceGEN Web object sizes and seeded arrivals to measure transfer completion time, goodput and fairness under finite demand. |
 | [LEO path availability](#leo-path-availability) | Measures how often 300 terminal pairs have 1–10 core edge-disjoint paths, and the propagation RTT overhead of those paths. Models and simulates how 18 Americas–Europe pairs share links. |
@@ -299,7 +299,7 @@ uncoupled OrbCC, uncoupled LeoCC and uncoupled SaTCP. Add `--protocols` with
 inspect schedules or `--step plot` to replot the selected results.
 `--experiments`, `--protocols`, `--values` and `--trials` narrow the selection.
 
-For Experiments 1–6, `--duration` is the arrival cutoff. The simulation keeps
+`--duration` is the arrival cutoff. The simulation keeps
 running until the cutoff has passed and every scheduled download completes or
 reports a socket failure. The final configured topology remains in effect
 during the drain, after any scheduled handover has reconnected. FCT includes
@@ -341,6 +341,37 @@ mode, duration and total offered rate has its own directory, for example
 the previous SpaceGEN Downloads distribution. Use `--fixed-stop` to access
 its original results directly under `poisson-uniform/`. The same selection
 applies to `--step plot`.
+
+### 85% capacity suite
+
+`--capacity-load` replaces the fixed total with a load that follows each
+setting's capacity. Web sizes, Poisson arrivals, trials and the drain stay the same.
+
+```sh
+python3 runEvaluationWorkload.py --capacity-load --cores 25
+```
+
+| Experiment | Expected offered payload |
+| --- | --- |
+| 1 | `0.85 × (x + 200)` Mb/s for link 1 capacity `x`, split equally among A, B and C. The static sweep offers 187, 204, 221, 238 and 255 Mb/s. In the dynamic variant, the arrival rate changes whenever link 1 reconnects at a new capacity. |
+| 2 | 85 Mb/s for every K, with the same schedules as the default mode. This is 85% of core capacity at K=1 and 17% at K=5. |
+| 3 | 170 Mb/s in both RTT sweeps, split equally between A and B. |
+| 4 | 255 Mb/s for both route variants, split equally among the pairs. Download times and sizes stay the same for every number of pairs. |
+| 5 | B offers 85 Mb/s. A offers 85% of its uplink, or 17, 34, 51, 68 and 85 Mb/s. Each request picks a pair in proportion to these rates. |
+
+The target is expected payload, without headers or retransmissions. Sizes are
+heavy-tailed, so each schedule offers somewhat more or less, as
+`realised_offered_mbps` shows. In Experiment 5, A's payload alone exceeds its
+uplink rate in 8 of the 25 default schedules, or 11 with headers. In Experiment 4,
+random routes sometimes put four of five pairs on the same two links, which
+offers 204 Mb/s on 200 Mb/s of capacity for a 15 s interval. With 10 pairs,
+trial 1 starts with nine on the same two links, at 229.5 Mb/s until 15 s.
+
+Inputs, results, logs and plots go under `drain/poisson-capacity85/web/`, for example
+`experiment1/static-handover/300s/`. Add `--capacity-load` to `--step plot` or
+`--step fairness` to use them. For the dynamic variant, `offered_mbps` is the
+average over the arrival window, and `offered_steps` in `matrix.json` lists
+each rate with its start time.
 
 ### Connection-level fairness
 
@@ -456,7 +487,7 @@ minus its reference for matching Link 1 capacity and trial, with completion and 
 counts. Compare Delta with OrbCC, Omega with Delta, and each Omega variant
 with Omega. A negative short-flow p95 change means faster completions.
 
-Neither K nor link capacity changes the total offered rate. In Experiment 2
+With a fixed load, neither K nor link capacity changes the total offered rate. In Experiment 2
 each of A, B and C receives a third of the requests in expectation (28.33 Mbps
 each). Experiment 5 offers 42.5 Mbps per pair even when A has a 20 Mbps link.
 Independent random streams for times, pairs and sizes let every controller

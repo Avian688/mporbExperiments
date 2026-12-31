@@ -33,6 +33,7 @@ EXPERIMENTS = ('1', '2', '3', '4', '5')
 DEFAULT_LOAD = .85
 REFERENCE_MBPS = 100
 POISSON_PROFILE = 'poisson-uniform'
+CAPACITY_PROFILE = 'poisson-capacity85'
 WORKLOAD_PROTOCOLS = evaluation.MAIN
 BOOST_CAPACITIES = (20, 60, 100)
 BOOST_ABLATION = ('OrbUncoupled', 'Delta', 'Omega', 'OmegaPlus', 'OmegaSlope04', 'OmegaFlat90')
@@ -69,6 +70,28 @@ def offered_rates(spec, load):
     return [REFERENCE_MBPS * load / spec['foreground']] * spec['foreground']
 
 
+def capacity_demand(spec, load):
+    """Arrival fields that offer a share of each setting's capacity as expected payload."""
+    pairs = spec['foreground']
+    if spec['experiment'] == '5':
+        # A follows its uplink while B stays fixed.
+        rates = [load * spec['access_mbps'][0], load * REFERENCE_MBPS]
+        return dict(pair_selection='weighted', aggregate_offered_mbps=sum(rates), offered_mbps_by_pair=rates)
+    # Demand in Experiment 2 stays fixed while K adds capacity.
+    total = load * (REFERENCE_MBPS if spec['experiment'] == '2' else sum(spec['capacities']))
+    fields = {}
+    if spec['variant'] == 'dynamic':
+        # The rate steps as each new capacity takes effect. The totals below are averages over the window.
+        start, stop = spec['arrival_window_s']
+        steps = [[start, total], *([event['up'], load * sum(event['capacities'])]
+                                   for event in spec['events'] if event['up'] < stop)]
+        ends = [*(begin for begin, _ in steps[1:]), stop]
+        total = sum(mbps * (end - begin) for (begin, mbps), end in zip(steps, ends)) / (stop - start)
+        fields['offered_steps'] = steps
+    return dict(fields, pair_selection='uniform', aggregate_offered_mbps=total,
+                offered_mbps_by_pair=[total / pairs] * pairs)
+
+
 def legacy_offered_rates(spec, load):
     """Retain the original capacity-weighted schedules for diagnostic replays."""
     if spec['ideal'] is not None:
@@ -99,15 +122,24 @@ def make_arrivals(spec, profile):
         size_rng = random.Random(f'{trial}:poisson:size')
         pairs = spec['foreground']
         counts = [0] * pairs
-        rate = spec['aggregate_offered_mbps'] * 1e6 / (8 * mean_bytes)
-        if not math.isfinite(rate) or rate <= 0:
+        steps = [(begin, mbps * 1e6 / (8 * mean_bytes))
+                 for begin, mbps in spec.get('offered_steps', [(start, spec['aggregate_offered_mbps'])])]
+        if any(not math.isfinite(rate) or rate <= 0 for _, rate in steps):
             raise ValueError('Expected a positive finite aggregate arrival rate')
-        time = start
+        (time, rate), *changes = steps
         while True:
             time += time_rng.expovariate(rate)
+            while changes and time > changes[0][0]:
+                # Rescale the rest of the gap to the new rate, so arrivals stay Poisson across the change.
+                begin, new_rate = changes.pop(0)
+                time = begin + (time - begin) * rate / new_rate
+                rate = new_rate
             if time >= stop:
                 return arrivals
-            pair = pair_rng.randrange(pairs)
+            if spec.get('pair_selection') == 'weighted':
+                pair = pair_rng.choices(range(pairs), spec['offered_mbps_by_pair'])[0]
+            else:
+                pair = pair_rng.randrange(pairs)
             slot = counts[pair]
             if PORT_BASE + (slot + 1) * stride - 1 > 65535:
                 raise ValueError(f'Pair {pair} exceeds TCP port space. Reduce --load or --duration.')
@@ -159,7 +191,7 @@ def generate(root, specs, profile):
     # Keep plot metadata for earlier selections whose saved schedule still matches.
     by_arrival = {spec['arrivals']: spec for spec in specs}
     schedule_fields = ('profile_sha256', 'arrival_window_s', 'arrival_model', 'arrival_sigma',
-                       'aggregate_offered_mbps', 'pair_selection', 'offered_mbps_by_pair')
+                       'aggregate_offered_mbps', 'offered_steps', 'pair_selection', 'offered_mbps_by_pair')
     cases = {spec['config']: spec for spec in specs}
     for older in previous:
         current = by_arrival.get(older['arrivals'])
@@ -195,6 +227,8 @@ def main():
                       help='Aggregate load relative to 100 Mbps (default 0.85 = 85 Mbps total)')
     load.add_argument('--offered-mbps', type=float,
                       help='Aggregate offered payload in Mbps (e.g. 170)')
+    load.add_argument('--capacity-load', action='store_true',
+                      help='Scale the load to 85%% of capacity in each setting (Experiment 2 stays at 85 Mbps)')
     parser.add_argument('--arrival-model', choices=('poisson', 'lognormal'),
                         help='Uniform Poisson arrivals (default) or historical capacity-weighted lognormal traffic')
     parser.add_argument('--arrival-sigma', type=float, help='Lognormal gap shape. Selects the historical model.')
@@ -218,7 +252,7 @@ def main():
         args.load = args.offered_mbps / REFERENCE_MBPS
     if args.boost_ablation:
         if ((args.experiments and args.experiments != ['1']) or args.variants not in (None, ['static'])
-                or args.fixed_stop
+                or args.fixed_stop or args.capacity_load
                 or args.legacy_results or args.arrival_sigma is not None or args.arrival_model == 'lognormal'
                 or args.workload == 'downloads' or args.load not in (None, 170 / REFERENCE_MBPS)):
             parser.error('--boost-ablation uses static Experiment 1, 170 Mbps, Poisson Web and drain')
@@ -228,6 +262,9 @@ def main():
         args.variants = ('static',)
         args.values = args.values or BOOST_CAPACITIES
         args.load = 170 / REFERENCE_MBPS
+    if args.capacity_load and (args.fixed_stop or args.legacy_results or args.arrival_sigma is not None
+                               or args.arrival_model == 'lognormal' or args.workload == 'downloads'):
+        parser.error('--capacity-load uses Poisson Web arrivals and drain')
     saved_only = args.step in ('plot', 'fairness')
     if args.step == 'fairness':
         args.experiments = args.experiments or ('1', '2')
@@ -291,7 +328,7 @@ def main():
             root = saved_root if args.legacy_results else ROOT / evaluation.OMEGA_PROFILE / relative
         else:
             # Keep previously generated Downloads runs at their original paths.
-            base = ROOT / POISSON_PROFILE
+            base = ROOT / (CAPACITY_PROFILE if args.capacity_load else POISSON_PROFILE)
             if args.boost_ablation:
                 base /= 'boost-ablation'
                 for spec in specs:
@@ -305,9 +342,12 @@ def main():
                                     omega_boost_flat=spec['controller'] == 'OmegaFlat90')
             if workload != 'downloads':
                 base /= workload
-            root = base / mode / f'{REFERENCE_MBPS * args.load:g}Mbps'
+            root = base / mode
+            if not args.capacity_load:
+                root /= f'{REFERENCE_MBPS * args.load:g}Mbps'
         drain_root = ROOT / 'drain' / root.relative_to(ROOT)
-        if not (args.legacy_results or args.fixed_stop) and (args.step != 'plot' or drain_root.exists()):
+        if not (args.legacy_results or args.fixed_stop) and (
+                args.step != 'plot' or args.capacity_load or drain_root.exists()):
             root = drain_root
         print(f'Experiment {experiment}: {len(specs)} runs, {root}', flush=True)
         if args.dry_run:
@@ -325,6 +365,8 @@ def main():
                     spec['drain_downloads'] = True
                 if historical:
                     spec.update(arrival_sigma=args.arrival_sigma, offered_mbps_by_pair=legacy_offered_rates(spec, args.load))
+                elif args.capacity_load:
+                    spec.update(arrival_model='poisson', **capacity_demand(spec, args.load))
                 else:
                     spec.update(arrival_model='poisson', pair_selection='uniform',
                                 aggregate_offered_mbps=REFERENCE_MBPS * args.load,

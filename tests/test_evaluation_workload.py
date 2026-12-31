@@ -1,8 +1,11 @@
+from contextlib import redirect_stderr
 import csv
+from io import StringIO
 import json
 import math
 import os
 from pathlib import Path
+import random
 import statistics
 import sys
 from tempfile import TemporaryDirectory
@@ -196,6 +199,124 @@ class WorkloadEvaluationTests(unittest.TestCase):
         self.assertAlmostEqual(statistics.pstdev(gaps) / mean_gap, 1, delta=.05)
         for count in counts:
             self.assertAlmostEqual(count / len(gaps), 1 / 3, delta=.015)
+
+    def test_capacity_load_follows_each_setting_and_keeps_its_own_results(self):
+        argv = ['runEvaluationWorkload.py', '--step', 'generate', '--trials', '1', '--duration', '32']
+        with TemporaryDirectory() as directory, patch.object(workload, 'ROOT', Path(directory)):
+            with patch.object(sys, 'argv', [*argv, '--capacity-load']):
+                workload.main()
+            suite = Path(directory) / 'drain/poisson-capacity85/web'
+            manifests = list(Path(directory).rglob('matrix.json'))
+            self.assertEqual({manifest.parent for manifest in manifests}, {suite / mode / '32s' for mode in (
+                'experiment1/static-handover', 'experiment1/dynamic-handover', 'experiment2/handover',
+                'experiment3/inter-handover', 'experiment3/intra-handover', 'experiment4/deterministic-handover',
+                'experiment4/random-handover', 'experiment5/handover')})
+            totals, requests, saved = {}, {}, {}
+            for manifest in manifests:
+                for spec in json.loads(manifest.read_text()):
+                    key = spec['experiment'], spec['variant'], spec['value']
+                    rates = spec['offered_mbps_by_pair']
+                    self.assertEqual((spec['load'], spec['arrival_window_s'], spec['drain_downloads'], spec['profile']),
+                                     (.85, [2, 32], True, 'SpaceGEN web'))
+                    self.assertEqual(len(rates), spec['foreground'])
+                    self.assertAlmostEqual(sum(rates), spec['aggregate_offered_mbps'])
+                    self.assertEqual([rate for _, rate in spec.get('offered_steps', ())],
+                                     [187, 204, 221] if spec['variant'] == 'dynamic' else [])
+                    if spec['experiment'] == '5':
+                        self.assertEqual((spec['pair_selection'], rates), ('weighted', [.85 * spec['value'], 85]))
+                    else:
+                        self.assertEqual((spec['pair_selection'], len(set(rates))), ('uniform', 1))
+                    schedule = manifest.parent / spec['arrivals']
+                    # Every controller replays the same file with the same rates.
+                    self.assertEqual(totals.setdefault(key, (schedule, rates)), (schedule, rates))
+                    with schedule.open() as stream:
+                        requests[key] = [(row['start_s'], row['bytes']) for row in csv.DictReader(stream)]
+                    if spec['experiment'] == '2':
+                        saved[spec['config']] = spec, schedule.read_bytes()
+            offered = {key: round(sum(rates), 6) for key, (_, rates) in totals.items()}
+            self.assertEqual([offered['1', 'static', value] for value in evaluation.LINK_RATES], [187, 204, 221, 238, 255])
+            self.assertEqual([offered['5', None, value] for value in evaluation.LINK_RATES], [102, 119, 136, 153, 170])
+            for experiment, total in (('2', 85), ('3', 170), ('4', 255)):
+                self.assertEqual({rate for key, rate in offered.items() if key[0] == experiment}, {total})
+                # Times and sizes stay the same across K, both RTT sweeps and every number of pairs.
+                self.assertEqual(len({tuple(rows) for key, rows in requests.items() if key[0] == experiment}), 1)
+            self.assertEqual(sorted(key[1:] for key in offered if key[0] == '4'),
+                             [('deterministic', 3), *(('random', pairs) for pairs in (3, 5, 10, 15, 20))])
+
+            # Experiment 2 also keeps its pair assignments, and matches the fixed 85 Mbps mode.
+            self.assertEqual(len({schedule for _, schedule in saved.values()}), 1)
+            with patch.object(sys, 'argv', [*argv, '--experiments', '2']):
+                workload.main()
+            fixed = Path(directory) / 'drain/poisson-uniform/web/experiment2/handover/32s/85Mbps'
+            specs = json.loads((fixed / 'matrix.json').read_text())
+            self.assertEqual({spec['config']: (spec, (fixed / spec['arrivals']).read_bytes()) for spec in specs}, saved)
+
+    def test_capacity_load_changes_the_poisson_rate_with_link_1(self):
+        profile = workload.read_profile()
+        request_mbits = 8e-6 * sum(size * weight for size, weight in profile)
+        for trial in range(1, 4):
+            spec = evaluation.scenario('1', 20, trial, 100, variant='dynamic', workload=True)
+            spec['arrival_window_s'] = [2, 100]
+            spec.update(arrival_model='poisson', **workload.capacity_demand(spec, .85))
+            starts = [2, *(event['up'] for event in spec['events'])]
+            self.assertEqual([begin for begin, _ in spec['offered_steps']], starts)
+            np.testing.assert_allclose([rate for _, rate in spec['offered_steps']], [187, 204, 221, 238, 255, 187, 204])
+            ends = [*starts[1:], 100]
+            average = sum(rate * (end - begin) for (begin, rate), end in zip(spec['offered_steps'], ends)) / 98
+            self.assertAlmostEqual(spec['aggregate_offered_mbps'], average)
+            self.assertEqual(spec['offered_mbps_by_pair'], [spec['aggregate_offered_mbps'] / 3] * 3)
+
+            # Counting expected requests up to each arrival must leave unit exponential gaps.
+            arrivals = workload.make_arrivals(spec, profile)
+            unit = random.Random(f'{trial}:poisson:time')
+            expected = 0
+            for time, *_ in arrivals:
+                expected += unit.expovariate(1)
+                offered = sum(rate * max(0, min(time, end) - begin)
+                              for (begin, rate), end in zip(spec['offered_steps'], ends))
+                self.assertAlmostEqual(offered / request_mbits, expected, places=6)
+            self.assertGreater(expected + unit.expovariate(1), 98 * average / request_mbits)
+
+            # Sizes and pairs keep the order of the fixed schedules.
+            static = evaluation.scenario('1', 20, trial, 100, variant='static', workload=True)
+            static.update(arrival_window_s=[2, 100], aggregate_offered_mbps=187)
+            constant = workload.make_arrivals(static, profile)
+            self.assertEqual([row[1:] for row in constant], [row[1:] for row in arrivals[:len(constant)]])
+            before = [time for time, *_ in arrivals if time < starts[1]]
+            self.assertEqual(before, [time for time, *_ in constant[:len(before)]])
+
+    def test_capacity_load_weights_the_access_limited_pair(self):
+        profile = workload.read_profile()
+        for uplink in evaluation.LINK_RATES:
+            counts = [0, 0]
+            for trial in range(1, 6):
+                spec = evaluation.scenario('5', uplink, trial, workload=True)
+                spec['arrival_window_s'] = [2, 300]
+                spec.update(arrival_model='poisson', **workload.capacity_demand(spec, .85))
+                for _, pair, _, slot in workload.make_arrivals(spec, profile):
+                    counts[pair] += 1
+            self.assertAlmostEqual(counts[0] / sum(counts), uplink / (uplink + 100), delta=.01)
+
+    def test_capacity_load_accepts_only_its_own_workload_and_plots_its_folder(self):
+        argv = ['runEvaluationWorkload.py', '--capacity-load', '--experiments', '1', '--variants', 'static']
+        for options in (['--load', '.85'], ['--offered-mbps', '170'], ['--fixed-stop'], ['--workload', 'downloads'],
+                        ['--arrival-model', 'lognormal'], ['--arrival-sigma', '1'], ['--boost-ablation'],
+                        ['--legacy-results', '--step', 'plot']):
+            with (self.subTest(options=options), patch.object(sys, 'argv', [*argv, *options]),
+                  redirect_stderr(StringIO()) as message, self.assertRaises(SystemExit)):
+                workload.main()
+            self.assertRegex(message.getvalue(), 'not allowed with|uses Poisson Web|uses static Experiment 1')
+        with TemporaryDirectory() as directory, patch.object(workload, 'SIM_DIR', Path(directory)):
+            root = Path(directory) / 'experiments/evaluationWorkload'
+            case = Path('drain/poisson-capacity85/web/experiment1/static-handover/300s')
+            with patch.object(workload, 'ROOT', root), patch.object(workload_plots, 'plot') as plot:
+                for step, extra in (('plot', {}), ('fairness', {'fairness_only': True})):
+                    with patch.object(sys, 'argv', [*argv, '--values', '20', '--trials', '1', '--protocols', 'OLIA',
+                                                    '--step', step]):
+                        workload.main()
+                    plot.assert_called_once_with(root / case, Path(directory) / 'plots/evaluationWorkload' / case,
+                                                 ['OLIA_V20_Run1'], baseline_root=None, **extra)
+                    plot.reset_mock()
 
     def test_workload_access_queue_is_plain_orbcc_for_orb_controllers(self):
         args = SimpleNamespace(values=(20,), protocols=workload.WORKLOAD_PROTOCOLS, trials=1, duration=300)
