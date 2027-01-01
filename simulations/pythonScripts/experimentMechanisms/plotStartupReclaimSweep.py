@@ -12,22 +12,25 @@ import sys
 import numpy as np
 
 import startupReclaimSweep as sweep
-from plotExperimentMechanisms import first_time, jain, load_run, window_mean
+from plotExperimentMechanisms import jain, load_run, window_mean
 from startupReclaimSweep import BUFFER, CAPACITY, DEFAULTS, PLOT_ROOT, ROOT, SETTINGS, TESTS
 
 sys.path.insert(0, str(sweep.mechanisms.SCRIPT_DIR.parent))
 from plotEvaluation import focus_fairness_axis, max_min_allocation  # noqa: E402
 from plotStyle import errorbar, panel_figure, plot_style, save_figure, top_legend  # noqa: E402
 
-SETTLE = 2  # Seconds after a handover before fairness is measured.
-FILL, QUEUE, DROPS = 'Time to 90% full (ms)', 'Peak queue (% of buffer)', 'Queue drops'
+SETTLE = 2  # Seconds that count as the reaction to a start, a doubling or a handover.
+OUTAGE = .2  # Seconds after the links return in which RTT samples can still include the outage.
+PACKET = 1259  # Bytes of a data packet on the link.
+UNUSED, QUEUE = 'Unused link time in first 2 s (ms)', 'Peak queue (% of buffer)'
 GOODPUT, JAIN, LOWEST = 'Goodput after handover (% of capacity)', 'Jain index', 'Lowest connection (% of ideal)'
-METRICS = (FILL, GOODPUT, JAIN, LOWEST, QUEUE, DROPS)
+DROPS = 'Queue drops'
+METRICS = (UNUSED, GOODPUT, JAIN, LOWEST, QUEUE, DROPS)
 STARTUP, RECLAIM = '#0055D4', '#E3001B'
 # Figure: (panels as (metric, label), lines as (test, setting, label, colour, marker, line style)).
 FIGURES = {
     'no_handovers': (
-        ((FILL, 'Time to fill\nlink (ms)'), (QUEUE, 'Peak queue\n(% of buffer)')),
+        ((UNUSED, 'Unused link\ntime (ms)'), (QUEUE, 'Peak queue\n(% of buffer)')),
         (('Start', 'Startup', 'Startup, 1 connection', STARTUP, 'o', '-'),
          ('Burst', 'Startup', 'Startup, 20 connections', STARTUP, 's', '--'),
          ('Double3', 'Reclaim', 'Reclaim, 3 connections', RECLAIM, '^', '-'),
@@ -44,21 +47,32 @@ FIGURES = {
 }
 
 
-def queue_metrics(root, spec):
+def queue_statistics(path):
     """Longest queue on any shared link and the packets dropped on all of them, from spec['since'] onwards."""
     lengths, drops = [], []
-    with (root / 'results' / f'{spec["config"]}.sca').open(encoding='utf-8') as stream:
+    with path.open(encoding='utf-8') as stream:
         for line in stream:
             if line.startswith('scalar '):
                 statistic, value = line.split()[2:]
                 (lengths if statistic.startswith('queueLength') else drops).append(float(value))
-    return {QUEUE: 100 * max(lengths) / BUFFER, DROPS: sum(drops)}
+    return max(lengths), sum(drops)
+
+
+def peak_queues(run, event, capacities):
+    """Peak queue on each link after one handover, in % of the buffer, from the RTT of the subflows that use it."""
+    time = run['time']
+    after = (time > event['up'] + OUTAGE) & (time <= event['up'] + SETTLE)
+    delays = {}
+    for links, rtts, bases in zip(event['paths'], run['rtt'].values(), run['spec']['rtts']):
+        for link, rtt, base in zip(links, rtts, bases):
+            delays.setdefault(link, []).extend(rtt[after] - base / 1000)
+    return [100 * np.nanmax(delay) * capacities[link] * 1e6 / (8 * PACKET) / BUFFER for link, delay in delays.items()]
 
 
 def handover_metrics(run):
     spec, time, rates = run['spec'], run['time'], run['goodput'].values()
     stops = [event['down'] for event in spec['events'][1:]] + [spec['duration']]
-    goodput, fairness, lowest = [], [], []
+    goodput, fairness, lowest, queues = [], [], [], []
     for event, stop in zip(spec['events'], stops):
         capacities = event.get('capacities', spec['capacities'])
         settled = event['up'] + SETTLE
@@ -68,18 +82,22 @@ def handover_metrics(run):
         goodput.append(100 * total / sum(capacities))
         fairness.append(jain(shares))
         lowest.append(100 * shares.min())
-    return {GOODPUT: float(np.mean(goodput)), JAIN: float(np.mean(fairness)), LOWEST: float(min(lowest))}
+        queues += peak_queues(run, event, capacities)
+    return {GOODPUT: float(np.mean(goodput)), JAIN: float(np.mean(fairness)), LOWEST: float(min(lowest)),
+            QUEUE: float(np.mean(queues))}
 
 
 def metrics(root, spec):
-    run = load_run(root, spec)
-    if run is None:
+    run, statistics = load_run(root, spec), root / 'results' / f'{spec["config"]}.sca'
+    if run is None or not statistics.is_file():
         return None
+    longest, drops = queue_statistics(statistics)
     if spec['events']:
         values = handover_metrics(run)
     else:
-        values = {FILL: 1000 * first_time(run['time'], run['links'][0] / CAPACITY, .9, spec['since'])}
-    return dict(test=spec['test'], **spec['values'], trial=spec['trial'], **values, **queue_metrics(root, spec))
+        used = window_mean(run['time'], run['links'][0], spec['since'], spec['since'] + SETTLE) / CAPACITY
+        values = {UNUSED: 1000 * SETTLE * (1 - used), QUEUE: 100 * longest / BUFFER}
+    return dict(test=spec['test'], **spec['values'], trial=spec['trial'], **values, **{DROPS: drops})
 
 
 def select(rows, test, setting, value):
@@ -134,7 +152,7 @@ def draw(plt, name, rows, output):
         ax.minorticks_off()
         if metric == JAIN:
             focus_fairness_axis(ax)
-        elif metric == FILL:
+        elif metric == UNUSED:
             ax.margins(y=.1)
             ax.set_ylim(bottom=0)
             ax.locator_params(axis='y', nbins=4)
@@ -159,6 +177,7 @@ def plot(root=ROOT, output=PLOT_ROOT):
             print(f'{test}: {len(matrix) - len(found)} of {len(matrix)} results are missing', flush=True)
         rows += found
     if not rows:
+        print(f'No finished runs to plot in {root}', flush=True)
         return
     output.mkdir(parents=True, exist_ok=True)
     write_metrics(rows, output)

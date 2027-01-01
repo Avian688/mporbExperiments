@@ -10,11 +10,19 @@ from startupReclaimSweep import LOG_ROOT, TESTS, TRIALS, build_matrix, directory
 
 sys.path.insert(0, str(sweep.mechanisms.SCRIPT_DIR.parent))
 import runEvaluation  # noqa: E402
-from runExperiments import parallel  # noqa: E402
+from runExperiments import STOP, parallel  # noqa: E402
+
+
+def starting(root, spec, *_):
+    """Called just before a run starts, but not for a run that is already finished."""
+    if not STOP.is_set():
+        # A run overwrites its queue statistics as it starts, so its old results must not count as finished.
+        (root / 'results' / f'{spec["config"]}.csv').unlink(missing_ok=True)
+    return LOG_ROOT / root.name / f'{spec["config"]}.log', None
 
 
 def simulate(job):
-    return runEvaluation.simulate(job, log_dir=LOG_ROOT / job[0].name)
+    return runEvaluation.simulate(job, log_dir=LOG_ROOT / job[0].name, diagnostics=starting)
 
 
 def main(argv=None):

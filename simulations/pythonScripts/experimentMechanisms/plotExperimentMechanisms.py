@@ -41,13 +41,14 @@ def load_run(root, spec):
     data = np.array(rows)
     column = {name: data[:, index] for index, name in enumerate(header)}
     megabits = 8 / (column['end_s'] - column['start_s']) / 1e6
-    run = dict(spec=spec, time=column['end_s'], goodput={}, ranks={}, cwnd={}, links=[], drops=[])
+    run = dict(spec=spec, time=column['end_s'], goodput={}, ranks={}, cwnd={}, rtt={}, links=[], drops=[])
     for index, name in enumerate(spec['names']):
         prefix = f'connection_{index}'
         run['goodput'][name] = column[f'{prefix}_bytes'] * megabits
         ranks = range(1, len(spec['paths'][index]) + 1)
         run['ranks'][name] = [column[f'{prefix}_rank_{rank}_rx_bytes'] * megabits for rank in ranks]
         run['cwnd'][name] = [column.get(f'{prefix}_rank_{rank}_cwnd_bytes') for rank in ranks]
+        run['rtt'][name] = [column.get(f'{prefix}_rank_{rank}_rtt_s') for rank in ranks]
     for link in range(1, len(spec['capacities']) + 1):
         run['links'].append(column[f'link_{link}_tx_bytes'] * megabits)
         run['drops'].append(column.get(f'link_{link}_drop_packets', np.zeros(len(data))))

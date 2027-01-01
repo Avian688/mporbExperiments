@@ -14,8 +14,8 @@ import plotExperimentMechanisms as plots  # noqa: E402
 import runExperimentMechanisms as runner  # noqa: E402
 
 
-def write_results(root, spec, rate):
-    """Write recorder-shaped bins where rate(name, rank, time) gives each rank's goodput in Mb/s."""
+def write_results(root, spec, rate, rtt=lambda name, rank, time: .05):
+    """Write recorder-shaped bins where rate and rtt(name, rank, time) give each rank's Mb/s and RTT in seconds."""
     names, paths = spec['names'], spec['paths']
     header = ['start_s', 'end_s', *(f'connection_{c}_bytes' for c in range(len(names)))]
     for c, ranks in enumerate(paths):
@@ -32,9 +32,9 @@ def write_results(root, spec, rate):
             start, end = index / 10, (index + 1) / 10
             ranks = [[rate(name, r, end) for r in range(len(paths[c]))] for c, name in enumerate(names)]
             row = [start, end, *(sum(values) * 1e6 / 80 for values in ranks)]
-            for values in ranks:
-                for value in values:
-                    row += [value * 1e6 / 80, .05, value * 1e6 * .05 / 8]
+            for name, values in zip(names, ranks):
+                for r, value in enumerate(values):
+                    row += [value * 1e6 / 80, rtt(name, r, end), value * 1e6 * .05 / 8]
             links = [0.] * len(spec['capacities'])
             for c, values in enumerate(ranks):
                 for lane, value in zip(paths[c], values):

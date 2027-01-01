@@ -885,18 +885,24 @@ python3 runStartupReclaimSweep.py --cores 8
 ```
 
 This runs 305 simulations: five trials of 61 configurations. Use `--tests` to select
-fewer tests. The other options match `runExperimentMechanisms.py`. Inputs and results
-go under `simulations/experiments/experimentMechanisms/startupReclaimSweep/<test>/`. Plots, `metrics.csv`
-and `summary.csv` go under `simulations/plots/experimentMechanisms/startupReclaimSweep/`.
+fewer tests. The other options match `runExperimentMechanisms.py`, except that
+`--step plot` redraws every test that has results, with the trials it last ran. Inputs
+and results go under `simulations/experiments/experimentMechanisms/startupReclaimSweep/<test>/`.
+Plots, `metrics.csv` and `summary.csv` go under `simulations/plots/experimentMechanisms/startupReclaimSweep/`.
 
 Points show the mean over the trials, bars show their range and the dotted line marks
 the value MPOrb uses.
 
-* `no_handovers`: the time until the link is 90% full, from a 50 ms trailing mean, and
-  the longest queue.
+* `no_handovers`: the link time left unused in the first 2 s after the start or the
+  doubling, and the longest queue. The first 0.1 s alone leaves about 90–100 ms unused
+  after a start and 40–45 ms after a doubling, at every value. Once settled, the link is
+  99–100% full, because MPOrb's 95% target counts payload only.
 * `handovers`: goodput in the first 2 s after the links return, Jain's index from then
-  until the next handover, and the longest queue from the first handover onwards. Jain's
-  index compares each connection's goodput with its max-min share.
+  until the next handover, and the peak queue after a handover, averaged over the links
+  and handovers. Packet headers count towards capacity, so goodput cannot exceed 95.3%.
+  Jain's index compares each connection's goodput with its max-min share. The peak queue
+  comes from the RTT between 0.2 s, when it no longer includes the outage, and 2 s after
+  the links return.
 
 The CSV files also give the packets dropped by full queues, the lowest connection's
 share of its ideal goodput and the results for the cap.
