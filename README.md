@@ -5,7 +5,7 @@
 | Suite or experiment | What it measures |
 | --- | --- |
 | [Bulk-transfer evaluation](#mporb-evaluation) | Controlled MPOrb microbenchmarks. A and B isolate the utilisation boost and bandwidth shuffling. Experiments 1–5 compare controllers under asymmetric load, different subflow counts, RTT differences, changing route sharing and access limits. |
-| [Mechanism experiments](#mechanism-experiments) | Short runs that switch off one OmegaPlus mechanism at a time: startup (M0), startup and reclaim (M1), Delta (M2 and M2rtt), and Alpha and starter counting (M3). |
+| [Mechanism experiments](#mechanism-experiments) | Short runs that switch off one OmegaPlus mechanism at a time: startup (M0), startup and reclaim (M1), Delta (M2 and M2rtt), and Alpha and starter counting (M3). A separate sweep varies the startup and reclaim values, with and without handovers. |
 | [Finite-download evaluation](#mporb-workload-evaluation) | Runs Experiments 1–5 by default with SpaceGEN Web object sizes and seeded arrivals to measure transfer completion time, goodput and fairness under finite demand. |
 | [LEO path availability](#leo-path-availability) | Measures how often 300 terminal pairs have 1–10 core edge-disjoint paths, and the propagation RTT overhead of those paths. Models and simulates how 18 Americas–Europe pairs share links. |
 | [LEO workload](#experimentworkload) | Evaluates finite downloads with SpaceGEN Web sizes over the moving constellation. Includes the original `legacy` layout and three eastbound layouts with 72, 72 and 76 pairs. |
@@ -860,6 +860,46 @@ in every figure, and connection lines are black and grey.
   30 s after it joins, its time to 90 Mb/s and Jain's index over the last 20 s.
 * M3: `goodput` shows S and M for each variant. Metrics give S's lowest goodput
   in the 3 s after M joins, S's share and Jain's index over the last 30 s.
+
+### Startup and reclaim sweep
+
+This sweep tests the 0.3 that MPOrb uses for startup (`omegaJumpStart`) and reclaim
+(`omegaReclaimGain`), and its 0.5 cap on reclaim (`omegaReclaimCap`). Startup and
+reclaim take 0.1, 0.2, 0.3, 0.4, 0.5, 0.7 and 1, and the cap takes 0.25, 0.5, 0.75
+and 1. One setting changes at a time. Every run uses OmegaPlus with a 50 ms RTT and a
+521-packet buffer (1 BDP at 100 Mb/s).
+
+| Test | Setup | Settings |
+| --- | --- | --- |
+| `Start` | One connection starts on an empty 100 Mb/s link. | Startup |
+| `Burst` | 20 connections start within 50 ms on an empty 100 Mb/s link. | Startup |
+| `Double3`, `Double50` | 3 or 50 connections share a 50 Mb/s link that doubles to 100 Mb/s at 10 s. | Reclaim |
+| `Capacity` | Dynamic Experiment 1 for 60 s. Every link gets a new random capacity in a hard handover every 5 s. | Reclaim, cap |
+| `Routes` | Random Experiment 4 with 10 connections for 60 s. They change routes in a hard handover every 15 s. | Reclaim, cap |
+| `Joins` | 3 connections share a 100 Mb/s link that goes down at 10 s for 45–120 ms. 20 more start within 50 ms of its return. | Startup, reclaim |
+
+From `simulations/pythonScripts/experimentMechanisms`:
+
+```sh
+python3 runStartupReclaimSweep.py --cores 8
+```
+
+This runs 305 simulations: five trials of 61 configurations. Use `--tests` to select
+fewer tests. The other options match `runExperimentMechanisms.py`. Inputs and results
+go under `simulations/experiments/experimentMechanisms/startupReclaimSweep/<test>/`. Plots, `metrics.csv`
+and `summary.csv` go under `simulations/plots/experimentMechanisms/startupReclaimSweep/`.
+
+Points show the mean over the trials, bars show their range and the dotted line marks
+the value MPOrb uses.
+
+* `no_handovers`: the time until the link is 90% full, from a 50 ms trailing mean, and
+  the longest queue.
+* `handovers`: goodput in the first 2 s after the links return, Jain's index from then
+  until the next handover, and the longest queue from the first handover onwards. Jain's
+  index compares each connection's goodput with its max-min share.
+
+The CSV files also give the packets dropped by full queues, the lowest connection's
+share of its ideal goodput and the results for the cap.
 
 ## MPOrb evaluation
 
